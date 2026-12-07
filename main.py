@@ -7,6 +7,7 @@ from datetime import datetime, date
 from typing import Optional
 
 import aiosqlite
+from aiohttp import web
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.types import Message, CallbackQuery
@@ -460,9 +461,32 @@ async def admin_ore(m: Message):
     await inv(int(p[1]),p[2],int(p[3]))
     await m.answer("Ресурс выдан.")
 
+async def health(request):
+    return web.json_response({"status": "ok", "service": "GURO BUSINESS"})
+
+async def start_health_server():
+    # Render requires a web service to listen on the assigned PORT.
+    port = int(os.getenv("PORT", "10000"))
+    app = web.Application()
+    app.router.add_get("/", health)
+    app.router.add_get("/health", health)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, host="0.0.0.0", port=port)
+    await site.start()
+    logging.info("Health server listening on 0.0.0.0:%s", port)
+    return runner
+
 async def main():
     await init_db()
-    await dp.start_polling(bot)
+    runner = await start_health_server()
+    try:
+        # Telegram updates are received through long polling; the HTTP server
+        # keeps the Render Web Service port open for platform health checks.
+        await dp.start_polling(bot)
+    finally:
+        await runner.cleanup()
+        await bot.session.close()
 
 if __name__ == "__main__":
     asyncio.run(main())
