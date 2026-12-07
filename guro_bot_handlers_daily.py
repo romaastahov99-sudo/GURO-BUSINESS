@@ -2,33 +2,23 @@ from datetime import date
 
 from aiogram import F, Router
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, Message
 
-from guro_bot_common import alert, show
+from guro_bot_common import fail, levelup_text, reply
 from guro_bot_keyboards import main_kb
 from guro_errors import GameError
-from guro_fmt import esc, money
+from guro_fmt import money
 import guro_game_rewards as rewards
 
 router = Router()
 
 
-@router.callback_query(F.data == "daily")
-async def cb_daily(c: CallbackQuery, db):
-    try:
-        reward = await db.tx(rewards.claim_daily, c.from_user.id, date.today().isoformat())
-    except GameError as e:
-        await alert(c, str(e))
-        return
-    await show(c, f"🎁 Ежедневный бонус получен!\n+<b>{money(reward)}</b>", main_kb())
-    await c.answer("Заглядывай завтра!")
-
-
 @router.message(Command("daily"))
-async def cmd_daily(m: Message, db):
+@router.callback_query(F.data == "daily")
+async def daily_screen(event, db):
+    events = []
     try:
-        reward = await db.tx(rewards.claim_daily, m.from_user.id, date.today().isoformat())
+        reward = await db.tx(rewards.claim_daily, event.from_user.id, date.today().isoformat(), events=events)
     except GameError as e:
-        await m.answer(esc(e))
+        await fail(event, str(e))
         return
-    await m.answer(f"🎁 Получено {money(reward)}")
+    await reply(event, f"🎁 Ежедневный бонус получен!\n+<b>{money(reward)}</b>" + levelup_text(events), main_kb())

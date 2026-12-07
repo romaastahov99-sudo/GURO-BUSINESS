@@ -1,7 +1,8 @@
 from aiogram import F, Router
+from aiogram.filters import Command
 from aiogram.types import CallbackQuery
 
-from guro_bot_common import alert, show
+from guro_bot_common import alert, reply, show
 from guro_bot_keyboards import cities_kb, confirm_kb
 from guro_errors import GameError
 from guro_fmt import esc, money
@@ -12,18 +13,19 @@ from guro_game_data import CITIES
 router = Router()
 
 
-async def _render(c: CallbackQuery, db):
-    user = await db.read(economy.require_user, c.from_user.id)
+async def _screen(db, uid):
+    user = await db.read(economy.require_user, uid)
     lines = ["🏙 <b>Города</b>", f"Твой город: {esc(user['city'])}", ""]
     for name, spec in CITIES.items():
         lines.append(f"• <b>{esc(name)}</b> — {money(spec['cost'])}. {esc(spec['desc'])}")
-    await show(c, "\n".join(lines), cities_kb(user["city"]))
+    return "\n".join(lines), cities_kb(user["city"])
 
 
+@router.message(Command("city"))
 @router.callback_query(F.data == "cities")
-async def cb_cities(c: CallbackQuery, db):
-    await _render(c, db)
-    await c.answer()
+async def cities_screen(event, db):
+    text, kb = await _screen(db, event.from_user.id)
+    await reply(event, text, kb)
 
 
 @router.callback_query(F.data.startswith("city:"))
@@ -48,7 +50,7 @@ async def cb_city(c: CallbackQuery, db):
         await db.tx(cities.move, c.from_user.id, city)
     except GameError as e:
         await alert(c, str(e))
-        await _render(c, db)
-        return
-    await c.answer(f"Ты переехал в {city}!")
-    await _render(c, db)
+    else:
+        await c.answer(f"Ты переехал в {city}!")
+    text, kb = await _screen(db, c.from_user.id)
+    await show(c, text, kb)

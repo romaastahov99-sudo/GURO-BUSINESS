@@ -1,4 +1,4 @@
-# GURO BUSINESS — сборка 0.4 (этап 1: фундамент)
+# GURO BUSINESS — сборка 0.5 (этап 1 + часть этапа 2)
 
 Экономическая игра в Telegram (@Gurubissnesbot). Эта сборка — надёжный фундамент: исправлены критические
 ошибки версии 0.3, добавлены миграции БД, резервные копии, журнал денег и тесты. Новые игровые системы
@@ -7,11 +7,11 @@
 ## Что работает
 Регистрация, профиль (со списком предприятий), уровни/XP, шахта, инвентарь, продажа руды, города и переезд,
 покупка предприятий (с подтверждением) и сбор дохода, банк, ежедневный бонус, топ игроков, статистика мира,
-админ-команды: `/admin /grant /vip /ore /player /backup /world`.
+команды: `/me /mine /sell /inventory /business /city /bank /daily /top /world /help /profile ID`; админ-команды: `/admin /grant /vip /ore /player /backup /world`.
 
 ## Запуск на Render
 - Build: `pip install -r requirements.txt` · Start: `python main.py` · Health check: `/health`
-- Environment Variables: `BOT_TOKEN` (только в панели Render!), `ADMIN_IDS` (например `2128274017`), `DB_PATH`.
+- Environment Variables: `BOT_TOKEN` (только в панели Render!), `ADMIN_IDS` (например `ВАШ_TELEGRAM_ID`), `DB_PATH`.
 
 ### ⚠️ Сохранность базы (важно)
 SQLite — это файл. На Render файловая система **временная**: при каждом новом деплое и перезапуске

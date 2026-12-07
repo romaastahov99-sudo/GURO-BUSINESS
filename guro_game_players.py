@@ -1,7 +1,9 @@
-from guro_errors import GameError
 import guro_game_businesses as businesses
-from guro_game_data import REFERRAL_INVITER, REFERRAL_NEW, XP_PER_LEVEL
-from guro_game_economy import add_money, get_user, now, require_user  # noqa: F401
+import guro_game_counters as counters
+import guro_game_levels as levels
+import guro_game_stats as rankings
+from guro_game_data import BUSINESSES, REFERRAL_INVITER, REFERRAL_NEW
+from guro_game_economy import add_money, get_user, now, require_user
 from datetime import datetime
 
 
@@ -30,18 +32,17 @@ def apply_referral(conn, uid: int, ref: int) -> bool:
     return True
 
 
-def add_xp(conn, uid: int, amount: int) -> None:
-    if amount <= 0:
-        raise ValueError("xp must be positive")
-    # Правая часть выражений в UPDATE использует старые значения колонок.
-    cur = conn.execute(
-        "UPDATE users SET xp=xp+?, level=1+((xp+?)/?) WHERE user_id=?",
-        (amount, amount, XP_PER_LEVEL, uid),
-    )
-    if cur.rowcount != 1:
-        raise GameError("Профиль не найден. Отправь /start.")
-
-
-def profile(conn, uid: int):
+def profile(conn, uid: int) -> dict:
     user = require_user(conn, uid)
-    return user, businesses.summary(conn, uid)
+    owned = businesses.summary(conn, uid)
+    assets = sum(BUSINESSES[g["name"]]["price"] * g["count"] for g in owned if g["name"] in BUSINESSES)
+    return {
+        "user": user,
+        "owned": owned,
+        "stats": counters.all_stats(conn, uid),
+        "assets": assets,
+        "net_worth": user["balance"] + user["bank"] + assets,
+        "rank_money": rankings.rank_of(conn, uid, "money"),
+        "title": levels.title_for_level(user["level"]),
+        "progress": levels.progress(user["xp"], user["level"]),
+    }

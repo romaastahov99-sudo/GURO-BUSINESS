@@ -2,6 +2,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from guro_game_data import BANK_DEPOSIT_STEPS, BANK_WITHDRAW_STEPS, BUSINESSES, CITIES
 from guro_fmt import money
+from guro_game_stats import KINDS
 
 
 def main_kb():
@@ -64,4 +65,17 @@ def bank_kb():
         kb.button(text=f"Снять {money(amount)}", callback_data=f"withdraw:{amount}")
     kb.button(text="⬅️ Меню", callback_data="home")
     kb.adjust(2, 2, 2, 1)
+    return kb.as_markup()
+
+
+def top_kb(kind: str, user_ids):
+    kb = InlineKeyboardBuilder()
+    for key, (label, _, _) in KINDS.items():
+        kb.button(text=("• " if key == kind else "") + label, callback_data=f"top:{key}")
+    for i, uid in enumerate(user_ids, 1):
+        kb.button(text=str(i), callback_data=f"pub:{uid}")
+    kb.button(text="⬅️ Меню", callback_data="home")
+    n = len(user_ids)
+    rows = [2, 2] + [5] * (n // 5) + ([n % 5] if n % 5 else []) + [1]
+    kb.adjust(*rows)
     return kb.as_markup()

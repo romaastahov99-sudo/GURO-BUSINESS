@@ -5,7 +5,7 @@ import os
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.types import ErrorEvent
+from aiogram.types import BotCommand, ErrorEvent, MenuButtonCommands
 from aiohttp import web
 
 from guro_version import __version__
@@ -60,6 +60,22 @@ async def backup_loop(settings: Settings) -> None:
             log.exception("Ежедневная резервная копия не создана")
 
 
+COMMANDS = [
+    ("me", "👤 Профиль"), ("mine", "⛏ Шахта"), ("sell", "📦 Продать руду"),
+    ("inventory", "🎒 Инвентарь"), ("business", "🏪 Бизнес"), ("city", "🏙 Города"),
+    ("bank", "🏦 Банк"), ("daily", "🎁 Ежедневный бонус"), ("top", "🏆 Рейтинги"),
+    ("world", "📊 Статистика мира"), ("menu", "🌐 Главное меню"), ("help", "❓ Помощь"),
+]
+
+
+async def setup_commands(bot: Bot) -> None:
+    try:
+        await bot.set_my_commands([BotCommand(command=c, description=d) for c, d in COMMANDS])
+        await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+    except Exception:
+        log.warning("Не удалось зарегистрировать меню команд", exc_info=True)
+
+
 async def warn_if_ephemeral(bot: Bot, settings: Settings) -> None:
     if not settings.on_render or is_on_mounted_volume(settings.db_path):
         return
@@ -102,6 +118,7 @@ async def main() -> None:
     runner = await health_server(db, settings.port)
     task = asyncio.create_task(backup_loop(settings))
     try:
+        await setup_commands(bot)
         await warn_if_ephemeral(bot, settings)
         await dp.start_polling(bot)
     finally:

@@ -12,7 +12,7 @@ services:
       - key: BOT_TOKEN
         sync: false            # токен вводится только в панели Render
       - key: ADMIN_IDS
-        value: "2128274017"
+        value: "ВАШ_TELEGRAM_ID"
       - key: DB_PATH
         value: /var/data/guro_business.db
     disk:

@@ -1,7 +1,8 @@
 from aiogram import F, Router
+from aiogram.filters import Command
 from aiogram.types import CallbackQuery
 
-from guro_bot_common import alert, show
+from guro_bot_common import alert, reply, show
 from guro_bot_keyboards import bank_kb
 from guro_errors import GameError
 from guro_fmt import money
@@ -12,20 +13,16 @@ from guro_game_data import BANK_DEPOSIT_STEPS, BANK_WITHDRAW_STEPS
 router = Router()
 
 
-async def _render(c: CallbackQuery, db):
-    u = await db.read(economy.require_user, c.from_user.id)
-    await show(
-        c,
-        f"🏦 <b>Банк GURO</b>\nНаличные: {money(u['balance'])}\nНа счету: {money(u['bank'])}\n\n"
-        "Пока доступны операции фиксированными суммами.",
-        bank_kb(),
-    )
+async def _text(db, uid):
+    u = await db.read(economy.require_user, uid)
+    return (f"🏦 <b>Банк GURO</b>\nНаличные: {money(u['balance'])}\nНа счету: {money(u['bank'])}\n\n"
+            "Пока доступны операции фиксированными суммами.")
 
 
+@router.message(Command("bank"))
 @router.callback_query(F.data == "bank")
-async def cb_bank(c: CallbackQuery, db):
-    await _render(c, db)
-    await c.answer()
+async def bank_screen(event, db):
+    await reply(event, await _text(db, event.from_user.id), bank_kb())
 
 
 @router.callback_query(F.data.startswith(("deposit:", "withdraw:")))
@@ -41,5 +38,5 @@ async def cb_bank_op(c: CallbackQuery, db):
     except GameError as e:
         await alert(c, str(e))
         return
+    await show(c, await _text(db, c.from_user.id), bank_kb())
     await c.answer("Операция выполнена")
-    await _render(c, db)

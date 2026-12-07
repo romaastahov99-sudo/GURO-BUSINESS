@@ -1,5 +1,7 @@
 from guro_errors import GameError
-from guro_game_data import ORE_PRICE
+import guro_game_counters as counters
+import guro_game_progression as progression
+from guro_game_data import ORE_PRICE, XP_SELL
 from guro_game_economy import add_money
 
 
@@ -20,7 +22,7 @@ def list_items(conn, uid: int):
     ).fetchall()
 
 
-def sell_ores(conn, uid: int):
+def sell_ores(conn, uid: int, events=None):
     """Продаёт всю руду. Возвращает (итого, [(ресурс, кол-во, сумма), ...])."""
     sold, total = [], 0
     for row in list_items(conn, uid):
@@ -38,4 +40,6 @@ def sell_ores(conn, uid: int):
     if total <= 0:
         raise GameError("Нечего продавать — в инвентаре нет руды.")
     add_money(conn, uid, total, "sell_ores")
+    counters.bump(conn, uid, "ore_sold_value", total)
+    progression.add_xp(conn, uid, XP_SELL, events)
     return total, sold

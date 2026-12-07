@@ -9,12 +9,23 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from guro_db_package import Database  # noqa: E402
-from guro_db_migrations import LATEST, MIGRATIONS, get_version, migrate  # noqa: E402
-from guro_errors import GameError  # noqa: E402
-from guro_fmt import esc, money  # noqa: E402
-import guro_game_admin as admin, guro_game_bank as bank, guro_game_businesses as businesses, guro_game_cities as cities, guro_game_inventory as inventory, guro_game_mining as mining, guro_game_players as players, guro_game_rewards as rewards  # noqa: E402
-from guro_game_data import BUSINESSES, COOLDOWN  # noqa: E402
+from guro_db_package import Database
+from guro_db_migrations import LATEST, MIGRATIONS, get_version, migrate
+from guro_errors import GameError
+from guro_fmt import esc, money
+import guro_game_admin as admin
+import guro_game_bank as bank
+import guro_game_businesses as businesses
+import guro_game_cities as cities
+import guro_game_counters as counters
+import guro_game_inventory as inventory
+import guro_game_levels as levels
+import guro_game_mining as mining
+import guro_game_players as players
+import guro_game_progression as progression
+import guro_game_rewards as rewards
+import guro_game_stats as stats
+from guro_game_data import BUSINESSES, COOLDOWN
 
 OLD_SCHEMA = MIGRATIONS[0][2]  # точная схема версии 0.3
 
@@ -96,8 +107,8 @@ class TestPlayers(Base):
 
     def test_levels(self):
         u = self.user()
-        self.db.tx_sync(players.add_xp, u, 1200)
-        self.assertEqual((self.row(u)["xp"], self.row(u)["level"]), (1200, 3))
+        self.db.tx_sync(progression.add_xp, u, 1200)
+        self.assertEqual((self.row(u)["xp"], self.row(u)["level"]), (1200, 2))
 
 
 class TestEconomy(Base):
@@ -193,6 +204,7 @@ class TestAntiDuplicate(Base):
             self.db.tx_sync(mining.mine, u, rng, 1000 + COOLDOWN - 1)
         self.db.tx_sync(mining.mine, u, rng, 1000 + COOLDOWN)
         self.assertEqual(self.row(u)["xp"], 40)
+        self.assertEqual(self.db.read_sync(counters.all_stats, u)["mine_actions"], 2)
 
     def test_daily_once_per_day(self):
         u = self.user()
@@ -257,6 +269,57 @@ class TestAntiDuplicate(Base):
         ts = [threading.Thread(target=w) for _ in range(10)]
         [t.start() for t in ts]; [t.join() for t in ts]
         self.assertEqual(self.row(u)["balance"], base + 360 + 4 * 75)
+
+
+class TestProgression(Base):
+    def test_curve_is_increasing_and_consistent(self):
+        prev = 0
+        for n in range(2, 60):
+            need = levels.xp_for_level(n) - levels.xp_for_level(n - 1)
+            self.assertGreater(need, prev)
+            prev = need
+            self.assertEqual(levels.level_for_xp(levels.xp_for_level(n)), n)
+            self.assertEqual(levels.level_for_xp(levels.xp_for_level(n) - 1), n - 1)
+
+    def test_levelup_reward_and_event(self):
+        u = self.user()
+        ev = []
+        self.db.tx_sync(progression.add_xp, u, 500, ev)
+        self.assertEqual((ev[0].old, ev[0].new, ev[0].reward), (1, 2, 200))
+        self.assertEqual(self.row(u)["balance"], 1200)
+
+    def test_level_never_decreases(self):
+        u = self.user()
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET xp=1200, level=3 WHERE user_id=?", (u,)))
+        self.db.tx_sync(progression.add_xp, u, 10)
+        self.assertEqual(self.row(u)["level"], 3)
+        cur, nxt, frac = levels.progress(1210, 3)
+        self.assertTrue(0.0 <= frac <= 1.0)
+
+    def test_titles(self):
+        self.assertEqual(levels.title_for_level(1), "Новичок")
+        self.assertEqual(levels.title_for_level(8), "Бизнесмен")
+        self.assertEqual(levels.title_for_level(99), "Император бизнеса")
+
+    def test_actions_give_xp_and_stats(self):
+        u = self.user()
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=2000 WHERE user_id=?", (u,)))
+        self.db.tx_sync(businesses.buy, u, "Ларёк")
+        self.assertEqual(self.row(u)["xp"], 15)
+        st = self.db.read_sync(counters.all_stats, u)
+        self.assertEqual(st["business_bought"], 1)
+
+    def test_profile_and_rankings(self):
+        a, b = self.user(1, "A"), self.user(2, "B")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=5000 WHERE user_id=?", (b,)))
+        self.db.tx_sync(mining.mine, a, random.Random(3), 1000)
+        p = self.db.read_sync(players.profile, a)
+        self.assertEqual(p["rank_money"], 2)
+        self.assertEqual(self.db.read_sync(stats.rank_of, b, "money"), 1)
+        self.assertEqual(self.db.read_sync(stats.rank_of, a, "mined"), 1)
+        for kind in stats.KINDS:
+            self.assertEqual(len(self.db.read_sync(stats.top, kind, 10)), 2)
+        self.assertEqual(p["net_worth"], 1000)
 
 
 class TestAdmin(Base):

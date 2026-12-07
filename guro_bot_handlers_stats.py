@@ -1,9 +1,8 @@
 from aiogram import F, Router
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, Message
 
-from guro_bot_common import show
-from guro_bot_keyboards import back_kb
+from guro_bot_common import reply
+from guro_bot_keyboards import back_kb, top_kb
 from guro_fmt import esc, money
 import guro_game_stats as stats
 
@@ -11,21 +10,26 @@ router = Router()
 
 HELP = (
     "❓ <b>Помощь GURO BUSINESS</b>\n"
-    "/start — начать игру\n/menu — главное меню\n/me — профиль\n/myid — твой ID\n"
-    "/mine — добыча\n/daily — бонус\n/top — топ игроков\n/world — статистика мира\n\n"
-    "⛏ Шахта: добывай ресурсы раз в 45 секунд.\n"
-    "📦 Продажа: продаёт всю добытую руду.\n"
-    "🏪 Бизнес: покупай предприятия; доход копится каждый час, максимум 24 часа за один сбор.\n"
-    "🏦 Банк: переводи деньги между наличными и счётом.\n"
-    "🎁 Ежедневный бонус: забирай награду раз в день."
+    "Нажми «Меню» рядом с полем ввода — там все команды.\n\n"
+    "/me — профиль · /profile ID — профиль игрока\n"
+    "/mine — шахта · /sell — продать руду · /inventory — инвентарь\n"
+    "/business — бизнес · /city — города · /bank — банк\n"
+    "/daily — бонус · /top — рейтинги · /world — статистика мира\n\n"
+    "⛏ Шахта: добыча раз в 45 секунд.\n"
+    "🏪 Бизнес: доход копится каждый час, максимум 24 часа за один сбор.\n"
+    "⭐ Опыт дают добыча, покупки, сбор дохода, продажа и бонус. За новый уровень — награда."
 )
 
 
-def render_top(rows) -> str:
-    lines = ["🏆 <b>Топ-10 игроков по наличным</b>"]
+def render_top(kind: str, rows) -> str:
+    label = stats.KINDS[kind][0]
+    lines = [f"🏆 <b>Топ-10: {label}</b>"]
     for i, r in enumerate(rows, 1):
         name = r["first_name"] or r["username"] or "Игрок"
-        lines.append(f"{i}. {esc(name)} · ур. {r['level']} · {money(r['balance'])}")
+        value = money(r["value"]) if kind == "money" else f"{r['value']}"
+        suffix = " XP" if kind == "level" else ""
+        lines.append(f"{i}. {esc(name)} · ур. {r['level']} · {value}{suffix}")
+    lines.append("\nНажми номер, чтобы открыть профиль игрока.")
     return "\n".join(lines)
 
 
@@ -34,29 +38,30 @@ def render_world(w) -> str:
             f"Предприятий: {w['businesses']}\nДенег в экономике: {money(w['money'])}")
 
 
-@router.callback_query(F.data == "top")
-async def cb_top(c: CallbackQuery, db):
-    await show(c, render_top(await db.read(stats.top_by_balance)), back_kb())
-    await c.answer()
-
-
-@router.callback_query(F.data == "world")
-async def cb_world(c: CallbackQuery, db):
-    await show(c, render_world(await db.read(stats.world)), back_kb())
-    await c.answer()
-
-
-@router.callback_query(F.data == "help")
-async def cb_help(c: CallbackQuery):
-    await show(c, HELP, back_kb())
-    await c.answer()
-
-
 @router.message(Command("top"))
-async def cmd_top(m: Message, db):
-    await m.answer(render_top(await db.read(stats.top_by_balance)))
+@router.callback_query(F.data == "top")
+async def top_screen(event, db):
+    await _top(event, db, "money")
+
+
+@router.callback_query(F.data.startswith("top:"))
+async def top_kind(c, db):
+    kind = c.data.split(":", 1)[1]
+    await _top(c, db, kind if kind in stats.KINDS else "money")
+
+
+async def _top(event, db, kind):
+    rows = await db.read(stats.top, kind, 10)
+    await reply(event, render_top(kind, rows), top_kb(kind, [r["user_id"] for r in rows]))
 
 
 @router.message(Command("world"))
-async def cmd_world(m: Message, db):
-    await m.answer(render_world(await db.read(stats.world)))
+@router.callback_query(F.data == "world")
+async def world_screen(event, db):
+    await reply(event, render_world(await db.read(stats.world)), back_kb())
+
+
+@router.message(Command("help"))
+@router.callback_query(F.data == "help")
+async def help_screen(event):
+    await reply(event, HELP, back_kb())

@@ -20,3 +20,16 @@ def fmt_wait(seconds: int) -> str:
         return f"{minutes} мин. {sec} сек."
     hours, minutes = divmod(minutes, 60)
     return f"{hours} ч. {minutes} мин."
+
+
+def bar(frac: float, width: int = 10) -> str:
+    filled = int(round(max(0.0, min(1.0, frac)) * width))
+    return "▰" * filled + "▱" * (width - filled)
+
+
+def fmt_date(iso) -> str:
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(iso)).strftime("%d.%m.%Y")
+    except ValueError:
+        return "—"

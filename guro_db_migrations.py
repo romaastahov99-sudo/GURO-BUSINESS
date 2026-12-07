@@ -69,9 +69,20 @@ WHEN NEW.amount < 0
 BEGIN SELECT RAISE(ABORT, 'negative_value'); END;
 """
 
+V3_STATS = """
+CREATE TABLE IF NOT EXISTS player_stats(
+    user_id INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    value INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(user_id, key)
+);
+CREATE INDEX IF NOT EXISTS idx_pstats_key ON player_stats(key, value DESC);
+"""
+
 MIGRATIONS = [
     (1, "baseline_v0_3", V1_BASELINE),
     (2, "ledger_indexes_guards", V2_LEDGER_GUARDS),
+    (3, "player_stats", V3_STATS),
 ]
 LATEST = MIGRATIONS[-1][0]
 

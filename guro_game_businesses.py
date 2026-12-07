@@ -1,7 +1,9 @@
 import logging
 
 from guro_errors import GameError
-from guro_game_data import BUSINESSES, INCOME_CYCLE, INCOME_MAX_CYCLES
+import guro_game_counters as counters
+import guro_game_progression as progression
+from guro_game_data import BUSINESSES, INCOME_CYCLE, INCOME_MAX_CYCLES, XP_BUY_MIN, XP_COLLECT
 from guro_game_economy import add_money, now, require_user, spend_money
 
 log = logging.getLogger(__name__)
@@ -34,7 +36,7 @@ def summary(conn, uid: int, t=None):
     return list(groups.values())
 
 
-def buy(conn, uid: int, name: str) -> int:
+def buy(conn, uid: int, name: str, events=None) -> int:
     spec = BUSINESSES.get(name)
     if spec is None:
         raise GameError("Такого предприятия нет.")
@@ -43,10 +45,12 @@ def buy(conn, uid: int, name: str) -> int:
     cur = conn.execute(
         "INSERT INTO businesses(user_id,name,level,last_claim) VALUES(?,?,1,?)", (uid, name, now())
     )
+    counters.bump(conn, uid, "business_bought")
+    progression.add_xp(conn, uid, max(XP_BUY_MIN, spec["price"] // 100), events)
     return cur.lastrowid
 
 
-def collect(conn, uid: int, t=None) -> int:
+def collect(conn, uid: int, t=None, events=None) -> int:
     """Собирает накопленный доход. Каждое предприятие закрывается условным UPDATE."""
     t = now() if t is None else t
     require_user(conn, uid)
@@ -67,4 +71,6 @@ def collect(conn, uid: int, t=None) -> int:
             total += spec["income"] * row["level"] * cycles
     if total > 0:
         add_money(conn, uid, total, "business_income")
+        counters.bump(conn, uid, "income_collected", total)
+        progression.add_xp(conn, uid, XP_COLLECT, events)
     return total

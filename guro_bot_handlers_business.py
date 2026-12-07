@@ -1,7 +1,8 @@
 from aiogram import F, Router
+from aiogram.filters import Command
 from aiogram.types import CallbackQuery
 
-from guro_bot_common import alert, show
+from guro_bot_common import alert, fail, levelup_text, reply, show
 from guro_bot_keyboards import business_kb, confirm_kb
 from guro_errors import GameError
 from guro_fmt import esc, money
@@ -30,16 +31,15 @@ def _screen(user, owned) -> str:
     return "\n".join(lines)
 
 
-async def _render(c: CallbackQuery, db):
-    user, owned = await db.read(lambda conn, uid: (economy.require_user(conn, uid), businesses.summary(conn, uid)),
-                                c.from_user.id)
-    await show(c, _screen(user, owned), business_kb())
+async def _data(db, uid):
+    return await db.read(lambda conn, u: (economy.require_user(conn, u), businesses.summary(conn, u)), uid)
 
 
+@router.message(Command("business"))
 @router.callback_query(F.data == "business")
-async def cb_business(c: CallbackQuery, db):
-    await _render(c, db)
-    await c.answer()
+async def business_screen(event, db):
+    user, owned = await _data(db, event.from_user.id)
+    await reply(event, _screen(user, owned), business_kb())
 
 
 @router.callback_query(F.data.startswith("buy:"))
@@ -61,25 +61,30 @@ async def cb_buy_confirm(c: CallbackQuery):
 @router.callback_query(F.data.startswith("buyok:"))
 async def cb_buy(c: CallbackQuery, db):
     name = c.data.split(":", 1)[1]
+    events = []
     try:
-        await db.tx(businesses.buy, c.from_user.id, name)
+        await db.tx(businesses.buy, c.from_user.id, name, events=events)
     except GameError as e:
         await alert(c, str(e))
-        await _render(c, db)
+        user, owned = await _data(db, c.from_user.id)
+        await show(c, _screen(user, owned), business_kb())
         return
+    user, owned = await _data(db, c.from_user.id)
+    await show(c, f"✅ Куплено: <b>{esc(name)}</b>{levelup_text(events)}\n\n" + _screen(user, owned), business_kb())
     await c.answer(f"Куплено: {name}!")
-    await _render(c, db)
 
 
 @router.callback_query(F.data == "collect")
 async def cb_collect(c: CallbackQuery, db):
+    events = []
     try:
-        total = await db.tx(businesses.collect, c.from_user.id)
+        total = await db.tx(businesses.collect, c.from_user.id, events=events)
     except GameError as e:
         await alert(c, str(e))
         return
-    if total:
-        await c.answer(f"Получено {money(total)}")
-    else:
+    if not total:
         await alert(c, "Пока нет дохода. Доход начисляется раз в час.")
-    await _render(c, db)
+        return
+    user, owned = await _data(db, c.from_user.id)
+    await show(c, f"💵 Собрано: <b>{money(total)}</b>{levelup_text(events)}\n\n" + _screen(user, owned), business_kb())
+    await c.answer(f"Получено {money(total)}")
