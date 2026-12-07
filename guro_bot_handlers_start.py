@@ -1,0 +1,43 @@
+from aiogram import F, Router
+from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.types import CallbackQuery, Message
+
+from guro_bot_common import show
+from guro_bot_keyboards import main_kb
+import guro_game_players as players
+from guro_fmt import esc
+
+router = Router()
+
+WELCOME = (
+    "🌐 <b>GURO BUSINESS</b>\nДобро пожаловать в деловой мир!\n\n"
+    "Развивайся, добывай ресурсы, покупай предприятия, открывай новые города "
+    "и соревнуйся с другими игроками.\n\n"
+    "🎁 На старте у тебя 1 000 G. Нажми кнопку ниже."
+)
+
+
+@router.message(CommandStart())
+async def start(m: Message, command: CommandObject, db, is_new: bool = False):
+    text = WELCOME
+    arg = (command.args or "").strip()
+    if is_new and arg.isdigit():
+        if await db.tx(players.apply_referral, m.from_user.id, int(arg)):
+            text += "\n\n🤝 Бонус за приглашение начислен: +250 G."
+    await m.answer(text, reply_markup=main_kb())
+
+
+@router.message(Command("menu"))
+async def menu(m: Message):
+    await m.answer("🌐 <b>Главное меню GURO BUSINESS</b>", reply_markup=main_kb())
+
+
+@router.message(Command("myid"))
+async def myid(m: Message):
+    await m.answer(f"Твой Telegram ID: <code>{m.from_user.id}</code>")
+
+
+@router.callback_query(F.data == "home")
+async def cb_home(c: CallbackQuery):
+    await show(c, "🌐 <b>Главное меню GURO BUSINESS</b>", main_kb())
+    await c.answer()

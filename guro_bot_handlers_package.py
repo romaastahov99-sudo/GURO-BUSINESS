@@ -1,0 +1,16 @@
+import guro_bot_handlers_admin as admin
+import guro_bot_handlers_bank as bank
+import guro_bot_handlers_business as business
+import guro_bot_handlers_cities as cities
+import guro_bot_handlers_daily as daily
+import guro_bot_handlers_inventory as inventory
+import guro_bot_handlers_mine as mine
+import guro_bot_handlers_profile as profile
+import guro_bot_handlers_start as start
+import guro_bot_handlers_stats as stats
+
+
+def all_routers():
+    # admin первым: его команды не должны перехватываться остальными
+    return [admin.router, start.router, profile.router, mine.router, business.router,
+            cities.router, bank.router, inventory.router, daily.router, stats.router]

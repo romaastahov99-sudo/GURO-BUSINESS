@@ -1,0 +1,21 @@
+# Пример для Render Blueprint. Переименуй в render.yaml, если хочешь использовать Blueprint.
+# ВНИМАНИЕ: Render Disk доступен только на платных тарифах (Starter и выше).
+services:
+  - type: web
+    name: guro-business
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+    healthCheckPath: /health
+    envVars:
+      - key: BOT_TOKEN
+        sync: false            # токен вводится только в панели Render
+      - key: ADMIN_IDS
+        value: "2128274017"
+      - key: DB_PATH
+        value: /var/data/guro_business.db
+    disk:
+      name: guro-data
+      mountPath: /var/data
+      sizeGB: 1
