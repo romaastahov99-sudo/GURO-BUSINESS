@@ -5,6 +5,7 @@ from guro_bot_common import reply
 from guro_bot_keyboards import back_kb, top_kb
 from guro_fmt import esc, money
 import guro_game_stats as stats
+from guro_game_data import COOLDOWN
 
 router = Router()
 
@@ -13,9 +14,9 @@ HELP = (
     "Нажми «Меню» рядом с полем ввода — там все команды.\n\n"
     "/me — профиль · /profile ID — профиль игрока\n"
     "/mine — шахта · /sell — продать руду · /inventory — инвентарь\n"
-    "/business — бизнес · /city — города · /bank — банк\n"
+    "/business — бизнес · /city — города · /bank — банк (вклады, кредит, история)\n"
     "/daily — бонус · /top — рейтинги · /world — статистика мира\n\n"
-    "⛏ Шахта: добыча раз в 45 секунд.\n"
+    f"⛏ Шахта: добыча раз в {COOLDOWN} секунд.\n"
     "🏪 Бизнес: доход копится каждый час, максимум 24 часа за один сбор.\n"
     "⭐ Опыт дают добыча, покупки, сбор дохода, продажа и бонус. За новый уровень — награда."
 )
@@ -52,16 +53,16 @@ async def top_kind(c, db):
 
 async def _top(event, db, kind):
     rows = await db.read(stats.top, kind, 10)
-    await reply(event, render_top(kind, rows), top_kb(kind, [r["user_id"] for r in rows]))
+    await reply(event, render_top(kind, rows), top_kb(kind, [r["user_id"] for r in rows]), image="top")
 
 
 @router.message(Command("world"))
 @router.callback_query(F.data == "world")
 async def world_screen(event, db):
-    await reply(event, render_world(await db.read(stats.world)), back_kb())
+    await reply(event, render_world(await db.read(stats.world)), back_kb(), image="main")
 
 
 @router.message(Command("help"))
 @router.callback_query(F.data == "help")
 async def help_screen(event):
-    await reply(event, HELP, back_kb())
+    await reply(event, HELP, back_kb(), image="main")

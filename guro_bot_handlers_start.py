@@ -2,7 +2,7 @@ from aiogram import F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import CallbackQuery, Message
 
-from guro_bot_common import show
+from guro_bot_common import reply, show
 from guro_bot_keyboards import main_kb
 import guro_game_players as players
 from guro_fmt import esc
@@ -24,12 +24,12 @@ async def start(m: Message, command: CommandObject, db, is_new: bool = False):
     if is_new and arg.isdigit():
         if await db.tx(players.apply_referral, m.from_user.id, int(arg)):
             text += "\n\n🤝 Бонус за приглашение начислен: +250 G."
-    await m.answer(text, reply_markup=main_kb())
+    await reply(m, text, main_kb(), image="main")
 
 
 @router.message(Command("menu"))
 async def menu(m: Message):
-    await m.answer("🌐 <b>Главное меню GURO BUSINESS</b>", reply_markup=main_kb())
+    await reply(m, "🌐 <b>Главное меню GURO BUSINESS</b>", main_kb(), image="main")
 
 
 @router.message(Command("myid"))
@@ -39,5 +39,4 @@ async def myid(m: Message):
 
 @router.callback_query(F.data == "home")
 async def cb_home(c: CallbackQuery):
-    await show(c, "🌐 <b>Главное меню GURO BUSINESS</b>", main_kb())
-    await c.answer()
+    await reply(c, "🌐 <b>Главное меню GURO BUSINESS</b>", main_kb(), image="main")

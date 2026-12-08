@@ -21,4 +21,4 @@ async def daily_screen(event, db):
     except GameError as e:
         await fail(event, str(e))
         return
-    await reply(event, f"🎁 Ежедневный бонус получен!\n+<b>{money(reward)}</b>" + levelup_text(events), main_kb())
+    await reply(event, f"🎁 Ежедневный бонус получен!\n+<b>{money(reward)}</b>" + levelup_text(events), main_kb(), image="daily")

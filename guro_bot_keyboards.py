@@ -1,7 +1,7 @@
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from guro_game_data import BANK_DEPOSIT_STEPS, BANK_WITHDRAW_STEPS, BUSINESSES, CITIES
-from guro_fmt import money
+from guro_fmt import gshort, money
 from guro_game_stats import KINDS
 
 
@@ -40,7 +40,7 @@ def confirm_kb(yes_data: str, back_data: str, yes_text="✅ Подтвердит
 def business_kb():
     kb = InlineKeyboardBuilder()
     for name in BUSINESSES:
-        kb.button(text=f"Купить: {name}", callback_data=f"buy:{name}")
+        kb.button(text=f"🛒 {name} · {gshort(BUSINESSES[name]['price'])}", callback_data=f"buy:{name}")
     kb.button(text="💵 Собрать доход", callback_data="collect")
     kb.button(text="⬅️ Меню", callback_data="home")
     kb.adjust(1)

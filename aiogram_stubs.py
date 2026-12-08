@@ -48,8 +48,20 @@ def install() -> bool:
             return self._reg("callback")
 
     class Message:
-        def __init__(self, text="", user=None):
+        def __init__(self, text="", user=None, photo=False):
             self.text, self.from_user, self.out = text, user, []
+            self.photo = [types.SimpleNamespace(file_id="FID")] if photo else []
+
+        async def answer_photo(self, photo, caption=None, reply_markup=None, **kw):
+            self.out.append(("photo", caption, reply_markup))
+            return Message("", self.from_user, photo=True)
+
+        async def edit_media(self, media, reply_markup=None, **kw):
+            self.out.append(("editmedia", media.caption, reply_markup))
+            return Message("", self.from_user, photo=True)
+
+        async def delete(self):
+            self.out.append(("delete", "", None))
 
         async def answer(self, text, reply_markup=None, **kw):
             self.out.append(("answer", text, reply_markup))
@@ -106,8 +118,12 @@ def install() -> bool:
 
     mod("aiogram", F=_Chain(), Router=Router, BaseMiddleware=object, Bot=_Any, Dispatcher=_Any)
     mod("aiogram.filters", Command=command, CommandStart=lambda: ("cmd", ("start",)), CommandObject=CommandObject)
+    class InputMediaPhoto:
+        def __init__(self, media=None, caption=None, parse_mode=None):
+            self.media, self.caption, self.parse_mode = media, caption, parse_mode
+
     mod("aiogram.types", Message=Message, CallbackQuery=CallbackQuery, BotCommand=_Any, ErrorEvent=_Any,
-        MenuButtonCommands=_Any, FSInputFile=_Any)
+        MenuButtonCommands=_Any, FSInputFile=_Any, InputMediaPhoto=InputMediaPhoto)
     mod("aiogram.exceptions", TelegramBadRequest=TelegramBadRequest)
     mod("aiogram.utils", )
     mod("aiogram.utils.keyboard", InlineKeyboardBuilder=Builder)

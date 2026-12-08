@@ -33,3 +33,28 @@ def fmt_date(iso) -> str:
         return datetime.fromisoformat(str(iso)).strftime("%d.%m.%Y")
     except ValueError:
         return "—"
+
+
+SEP = "─────────────"
+_UNITS = [(10 ** 3, "тыс"), (10 ** 6, "млн"), (10 ** 9, "млрд"), (10 ** 12, "трлн"), (10 ** 15, "квдрл")]
+
+
+def short(n) -> str:
+    """Компактная запись больших чисел: 1 500 -> 1.5 тыс, 2 300 000 -> 2.3 млн."""
+    n = int(n)
+    if abs(n) < 1000:
+        return str(n)
+    for i, (v, name) in enumerate(_UNITS):
+        val = n / v
+        if abs(val) < 999.95 or i == len(_UNITS) - 1:
+            return f"{val:.1f}".rstrip("0").rstrip(".") + f" {name}"
+    return str(n)
+
+
+def gshort(n) -> str:
+    return short(n) + " G"
+
+
+def clip(text, limit: int = 24) -> str:
+    text = str(text)
+    return text if len(text) <= limit else text[: limit - 1] + "…"

@@ -5,41 +5,40 @@ from aiogram.types import CallbackQuery, Message
 from guro_bot_common import fail, reply
 from guro_bot_keyboards import back_kb, main_kb
 from guro_errors import GameError
-from guro_fmt import bar, esc, fmt_date, money
+from guro_fmt import SEP, bar, clip, esc, fmt_date, gshort, short
 import guro_game_players as players
 
 router = Router()
 
 
 def _name(user) -> str:
-    return user["first_name"] or user["username"] or "Игрок"
+    return clip(user["first_name"] or user["username"] or "Игрок")
 
 
 def render_profile(p) -> str:
     u, st = p["user"], p["stats"]
     cur, nxt, frac = p["progress"]
+    per_hour = sum(g["per_hour"] for g in p["owned"])
     lines = [
-        f"👤 <b>{esc(_name(u))}</b> · {esc(p['title'])}",
-        f"🆔 <code>{u['user_id']}</code> · с {fmt_date(u['created_at'])}",
-        f"🏙 Город: <b>{esc(u['city'])}</b>",
-        f"⭐ Уровень <b>{u['level']}</b> · XP {u['xp']}",
-        f"{bar(frac)} {int(frac * 100)}% до уровня {u['level'] + 1} ({u['xp']}/{nxt})",
-        "",
-        f"💰 На руках: <b>{money(u['balance'])}</b>",
-        f"🏦 В банке: <b>{money(u['bank'])}</b>",
-        f"🏢 Имущество: <b>{money(p['assets'])}</b>",
-        f"💎 Состояние: <b>{money(p['net_worth'])}</b>",
-        f"🏆 Место по богатству: <b>№{p['rank_money']}</b>",
-        "",
-        f"🏪 Предприятий: <b>{sum(g['count'] for g in p['owned'])}</b>",
+        f"👤 <b>{esc(_name(u))}</b>",
+        f"🎖 {esc(p['title'])} · ⭐ Уровень <b>{u['level']}</b>",
+        f"{bar(frac)} {int(frac * 100)}%  ({short(u['xp'])}/{short(nxt)} XP)",
+        SEP,
+        f"🏪 Бизнесы: <b>{sum(g['count'] for g in p['owned'])} шт.</b>",
+        f"📈 Доход: <b>+{gshort(per_hour)}/час</b>",
     ]
     for g in p["owned"]:
-        lines.append(f"   • {esc(g['name'])} ×{g['count']} — {money(g['per_hour'])}/час")
+        lines.append(f"   • {esc(g['name'])} ×{g['count']} — {gshort(g['per_hour'])}/час")
     lines += [
-        "",
-        f"⛏ Добыто ресурсов: <b>{st.get('mined_total', 0)}</b>",
-        f"💵 Собрано дохода: <b>{money(st.get('income_collected', 0))}</b>",
-        f"👑 VIP: {'Да' if u['vip'] else 'Нет'}",
+        SEP,
+        f"💰 Наличные: <b>{gshort(u['balance'])}</b>",
+        f"🏦 Счёт: <b>{gshort(u['bank'])}</b>",
+        f"🏢 Имущество: <b>{gshort(p['assets'])}</b>",
+        f"💎 Состояние: <b>{gshort(p['net_worth'])}</b>  ·  🏆 №{p['rank_money']}",
+        SEP,
+        f"⛏ Добыто: <b>{short(st.get('mined_total', 0))}</b> · 💵 Собрано: <b>{gshort(st.get('income_collected', 0))}</b>",
+        f"🏙 {esc(u['city'])} · 👑 VIP: {'да' if u['vip'] else 'нет'} · с {fmt_date(u['created_at'])}",
+        f"🆔 <code>{u['user_id']}</code>",
     ]
     return "\n".join(lines)
 
@@ -47,13 +46,13 @@ def render_profile(p) -> str:
 def render_public(p) -> str:
     u, st = p["user"], p["stats"]
     return "\n".join([
-        f"👤 <b>{esc(_name(u))}</b> · {esc(p['title'])}",
-        f"⭐ Уровень {u['level']} · 🏙 {esc(u['city'])}",
-        f"💎 Состояние: {money(p['net_worth'])} (№{p['rank_money']} по богатству)",
-        f"🏪 Предприятий: {sum(g['count'] for g in p['owned'])}",
-        f"⛏ Добыто ресурсов: {st.get('mined_total', 0)}",
+        f"👤 <b>{esc(_name(u))}</b>",
+        f"🎖 {esc(p['title'])} · ⭐ Уровень <b>{u['level']}</b>",
+        SEP,
+        f"💎 Состояние: <b>{gshort(p['net_worth'])}</b>  ·  🏆 №{p['rank_money']}",
+        f"🏪 Бизнесов: <b>{sum(g['count'] for g in p['owned'])}</b> · ⛏ Добыто: <b>{short(st.get('mined_total', 0))}</b>",
+        f"🏙 {esc(u['city'])} · 👑 VIP: {'да' if u['vip'] else 'нет'}",
         f"📅 В игре с {fmt_date(u['created_at'])}",
-        f"👑 VIP: {'Да' if u['vip'] else 'Нет'}",
     ])
 
 
@@ -61,7 +60,7 @@ def render_public(p) -> str:
 @router.callback_query(F.data == "profile")
 async def profile_screen(event, db):
     p = await db.read(players.profile, event.from_user.id)
-    await reply(event, render_profile(p), main_kb())
+    await reply(event, render_profile(p), main_kb(), image="profile")
 
 
 @router.message(Command("profile"))
@@ -75,7 +74,7 @@ async def cmd_profile(m: Message, command: CommandObject, db):
     except GameError:
         await m.answer("Игрок не найден.")
         return
-    await m.answer(render_public(p))
+    await reply(m, render_public(p), back_kb(), image="profile")
 
 
 @router.callback_query(F.data.startswith("pub:"))
@@ -89,4 +88,4 @@ async def cb_public(c: CallbackQuery, db):
     except GameError:
         await fail(c, "Игрок не найден")
         return
-    await reply(c, render_public(p), back_kb([("🏆 К рейтингу", "top")]))
+    await reply(c, render_public(p), back_kb([("🏆 К рейтингу", "top")]), image="profile")

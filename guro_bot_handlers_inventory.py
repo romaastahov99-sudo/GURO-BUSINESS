@@ -19,7 +19,7 @@ async def inventory_screen(event, db):
         lines += [f"• {esc(r['item'])}: ×{r['amount']}" for r in items]
     else:
         lines.append("Пока пусто. Попробуй сходить в шахту.")
-    await reply(event, "\n".join(lines), back_kb())
+    await reply(event, "\n".join(lines), back_kb(), image="inventory")
 
 
 @router.message(Command("sell"))
@@ -33,4 +33,4 @@ async def sell_screen(event, db):
         return
     details = "\n".join(f"• {esc(i)} ×{n} — {money(s)}" for i, n, s in sold)
     await reply(event, f"📦 <b>Продажа завершена.</b>\n{details}\n\nПолучено: <b>{money(total)}</b>"
-                + levelup_text(events), main_kb())
+                + levelup_text(events), main_kb(), image="inventory")

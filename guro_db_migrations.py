@@ -79,10 +79,42 @@ CREATE TABLE IF NOT EXISTS player_stats(
 CREATE INDEX IF NOT EXISTS idx_pstats_key ON player_stats(key, value DESC);
 """
 
+V4_BANK = """
+CREATE TABLE IF NOT EXISTS deposits(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    principal INTEGER NOT NULL CHECK(principal > 0),
+    interest INTEGER NOT NULL CHECK(interest >= 0),
+    opened_at INTEGER NOT NULL,
+    matures_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    closed_at INTEGER,
+    payout INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_deposits_user ON deposits(user_id, status);
+
+CREATE TABLE IF NOT EXISTS loans(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    principal INTEGER NOT NULL CHECK(principal > 0),
+    interest INTEGER NOT NULL CHECK(interest >= 0),
+    late_fee INTEGER NOT NULL DEFAULT 0,
+    repaid INTEGER NOT NULL DEFAULT 0,
+    taken_at INTEGER NOT NULL,
+    due_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    closed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_loans_user ON loans(user_id, id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_loans_one_active ON loans(user_id) WHERE status IN ('active','overdue');
+"""
+
 MIGRATIONS = [
     (1, "baseline_v0_3", V1_BASELINE),
     (2, "ledger_indexes_guards", V2_LEDGER_GUARDS),
     (3, "player_stats", V3_STATS),
+    (4, "bank_deposits_loans", V4_BANK),
 ]
 LATEST = MIGRATIONS[-1][0]
 

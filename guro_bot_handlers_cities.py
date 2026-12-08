@@ -2,7 +2,7 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery
 
-from guro_bot_common import alert, reply, show
+from guro_bot_common import alert, render, reply, show
 from guro_bot_keyboards import cities_kb, confirm_kb
 from guro_errors import GameError
 from guro_fmt import esc, money
@@ -25,7 +25,7 @@ async def _screen(db, uid):
 @router.callback_query(F.data == "cities")
 async def cities_screen(event, db):
     text, kb = await _screen(db, event.from_user.id)
-    await reply(event, text, kb)
+    await reply(event, text, kb, image="cities")
 
 
 @router.callback_query(F.data.startswith("city:"))
@@ -53,4 +53,4 @@ async def cb_city(c: CallbackQuery, db):
     else:
         await c.answer(f"Ты переехал в {city}!")
     text, kb = await _screen(db, c.from_user.id)
-    await show(c, text, kb)
+    await render(c, text, kb, image="cities")

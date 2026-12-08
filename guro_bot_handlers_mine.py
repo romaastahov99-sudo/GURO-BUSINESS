@@ -22,4 +22,4 @@ async def mine_screen(event, db):
         return
     text = (f"⛏ <b>Добыча завершена!</b>\nТы добыл: <b>{esc(item)} × {qty}</b>\n⭐ +{MINE_XP} XP\n\n"
             f"Следующая добыча через {COOLDOWN} секунд." + levelup_text(events))
-    await reply(event, text, main_kb())
+    await reply(event, text, main_kb(), image="mine")
