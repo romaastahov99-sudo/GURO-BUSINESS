@@ -11,7 +11,10 @@ from aiohttp import web
 from guro_version import __version__
 from guro_bot_handlers_package import all_routers
 from guro_bot_middlewares import EnsureUserMiddleware
+import guro_admin_perms as perms
+import guro_admin_service as service
 from guro_config import Settings, is_on_mounted_volume, load_settings
+import guro_game_catalog as catalog
 from guro_db_package import Database
 from guro_db_backup import backup_file, rotate
 from guro_db_migrations import migrate
@@ -19,8 +22,13 @@ from guro_db_migrations import migrate
 log = logging.getLogger("guro")
 
 
-async def on_error(event: ErrorEvent) -> bool:
+async def on_error(event: ErrorEvent, db=None) -> bool:
     log.exception("Необработанная ошибка в обработчике", exc_info=event.exception)
+    if db is not None:
+        try:
+            await db.tx(service.record_error, type(event.exception).__name__, event.exception)
+        except Exception:
+            log.debug("Не удалось записать ошибку в error_log", exc_info=True)
     cq = event.update.callback_query
     try:
         if cq is not None:
@@ -102,6 +110,8 @@ async def main() -> None:
     version = migrate(settings.db_path, settings.backup_dir, settings.backup_keep)
     db = Database(settings.db_path)
     db.open()
+    perms.configure(settings.admin_ids)
+    db.tx_sync(catalog.seed)
     count = db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM users").fetchone()[0])
     log.info("GURO BUSINESS %s · схема БД v%s · игроков в базе: %s · файл: %s",
              __version__, version, count, settings.db_path)

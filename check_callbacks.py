@@ -9,15 +9,18 @@ root = pathlib.Path(__file__).resolve().parent
 src = {p: p.read_text(encoding="utf-8") for p in root.glob("guro_bot_*.py")}
 
 produced = set()
-for text in src.values():
+for path, text in src.items():
     for m in re.finditer(r'callback_data=(f?)"([^"]+)"', text):
         produced.add(m.group(2).split("{")[0])
-    for m in re.finditer(r'\(\s*"[^"]*",\s*"([a-z_]+)"\s*\)', text):  # пары (подпись, data) в main_kb
-        produced.add(m.group(1))
     for m in re.finditer(r'confirm_kb\(f?"([^"]+)",\s*"([^"]+)"', text):
         produced.add(m.group(1).split("{")[0]); produced.add(m.group(2))
-    for m in re.finditer(r'\("[^"]+",\s*f?"([a-z_:{}]+)"\)', text):
-        produced.add(m.group(1).split("{")[0])
+    if path.name.endswith("keyboards.py"):               # пары («подпись», «data») в клавиатурах
+        for m in re.finditer(r'\(\s*"[^"]*",\s*"([a-z_]+)"\s*\)', text):
+            produced.add(m.group(1))
+    for m in re.finditer(r'\(\s*"[^"]*",\s*"([a-z_]+(?::\d+)?)",\s*"[a-z.]+"\s*\)', text):  # разделы админ-панели
+        produced.add(m.group(1))
+    for m in re.finditer(r'_kb\(\[\(\s*"[^"]*",\s*f?"([a-z_]+:?)[^"]*"\s*\)', text):
+        produced.add(m.group(1))
 
 exact, prefixes = set(), set()
 for text in src.values():

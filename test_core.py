@@ -13,9 +13,10 @@ from guro_db_package import Database
 from guro_db_migrations import LATEST, MIGRATIONS, get_version, migrate
 from guro_errors import GameError
 from guro_fmt import clip, esc, gshort, money, short
-import guro_game_admin as admin
+import guro_game_antifraud as antifraud
 import guro_game_bank as bank
 import guro_game_businesses as businesses
+import guro_game_catalog as catalog
 import guro_game_cities as cities
 import guro_game_counters as counters
 import guro_game_deposits as deposits
@@ -23,10 +24,16 @@ import guro_game_inventory as inventory
 import guro_game_levels as levels
 import guro_game_loans as loans
 import guro_game_mining as mining
+import guro_game_penalties as penalties
 import guro_game_players as players
 import guro_game_progression as progression
 import guro_game_rewards as rewards
+import guro_game_settings as settings
 import guro_game_stats as stats
+import guro_admin_history as history
+import guro_admin_perms as perms
+import guro_admin_service as adm
+import guro_game_economy as economy
 from guro_game_data import BUSINESSES, COOLDOWN, DEPOSIT_KINDS, LOAN_DAYS, LOAN_RATE_PCT, MAX_OPEN_DEPOSITS
 
 OLD_SCHEMA = MIGRATIONS[0][2]  # точная схема версии 0.3
@@ -40,6 +47,7 @@ class Base(unittest.TestCase):
         migrate(self.path, self.backups)
         self.db = Database(self.path)
         self.db.open()
+        perms.configure({99})
 
     def tearDown(self):
         self.db.close()
@@ -69,7 +77,7 @@ class TestMigration(unittest.TestCase):
             c = sqlite3.connect(path); c.row_factory = sqlite3.Row
             u = c.execute("SELECT * FROM users WHERE user_id=7").fetchone()
             self.assertEqual((u["balance"], u["bank"], u["xp"], u["level"], u["city"], u["vip"]), (4242, 900, 1234, 3, "Казань", 1))
-            self.assertEqual(c.execute("SELECT amount FROM inventory WHERE user_id=7").fetchone()[0], 9)
+            self.assertEqual(tuple(c.execute("SELECT item,amount FROM inventory WHERE user_id=7").fetchone()), ("res_gold", 9))
             b = c.execute("SELECT name,level,last_claim FROM businesses WHERE user_id=7").fetchone()
             self.assertEqual(tuple(b), ("Завод", 2, 111))
             c.close()
@@ -180,8 +188,8 @@ class TestEconomy(Base):
         u = self.user()
         with self.assertRaises(GameError):
             self.db.tx_sync(inventory.sell_ores, u)
-        self.db.tx_sync(inventory.add_item, u, "Уголь", 10)
-        self.db.tx_sync(inventory.add_item, u, "Алмаз", 2)
+        self.db.tx_sync(inventory.add_item, u, "res_coal", 10)
+        self.db.tx_sync(inventory.add_item, u, "res_diamond", 2)
         total, _ = self.db.tx_sync(inventory.sell_ores, u)
         self.assertEqual(total, 10 * 8 + 2 * 250)
         self.assertEqual(self.row(u)["balance"], 1000 + total)
@@ -253,7 +261,7 @@ class TestAntiDuplicate(Base):
         u = self.user()
         self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=2000 WHERE user_id=?", (u,)))
         self.db.tx_sync(businesses.buy, u, "Ларёк")
-        self.db.tx_sync(inventory.add_item, u, "Золото", 4)
+        self.db.tx_sync(inventory.add_item, u, "res_gold", 4)
         t0 = self.db.read_sync(lambda c: c.execute("SELECT last_claim FROM businesses").fetchone()[0])
         base = self.row(u)["balance"]
         barrier = threading.Barrier(10)
@@ -436,9 +444,7 @@ class TestBankProducts(Base):
 
     def test_random_operations_keep_ledger_consistent(self):
         u = self.user(); self.fund(u, 0, 0, level=10)
-        base = 0
-        # заранее фиксируем стартовое состояние как «ноль» для сверки журнала
-        self.db.tx_sync(lambda c: c.execute("DELETE FROM ledger"))
+        ledger0 = self.db.read_sync(lambda c: c.execute("SELECT COALESCE(SUM(delta),0) FROM ledger WHERE user_id=?", (u,)).fetchone()[0])
         rnd = random.Random(7)
         t = 0
         for _ in range(300):
@@ -470,29 +476,267 @@ class TestBankProducts(Base):
             self.assertGreaterEqual(r["bank"], 0)
         total = self.db.read_sync(lambda c: c.execute("SELECT COALESCE(SUM(delta),0) FROM ledger WHERE user_id=?", (u,)).fetchone()[0])
         r = self.row(u)
-        start = 0  # fund() обнулил балансы до записи в журнал
-        self.assertEqual(total, r["balance"] + r["bank"] - start)
+        self.assertEqual(total - ledger0, r["balance"] + r["bank"])  # fund() обнулил балансы
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
 
 
 class TestAdmin(Base):
-    def test_grant_clamps_and_audits(self):
-        u = self.user()
-        self.assertEqual(self.db.tx_sync(admin.grant, 99, u, 500), 500)
-        self.assertEqual(self.db.tx_sync(admin.grant, 99, u, -10 ** 6), -1500)
-        self.assertEqual(self.row(u)["balance"], 0)
-        with self.assertRaises(GameError):
-            self.db.tx_sync(admin.grant, 99, 12345, 10)
-        n = self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM audit").fetchone()[0])
-        self.assertEqual(n, 2)
+    def setUp(self):
+        super().setUp()
+        self.u = self.user(1, "Игрок")
+        self.mod = self.user(50, "Модер")
+        self.adm_ = self.user(60, "Админ")
+        self.db.tx_sync(perms.set_role, 99, 50, "moderator")
+        self.db.tx_sync(perms.set_role, 99, 60, "admin")
 
-    def test_vip_and_ore(self):
-        u = self.user()
-        self.db.tx_sync(admin.set_vip, 99, u)
-        self.assertEqual(self.row(u)["vip"], 1)
-        self.db.tx_sync(admin.give_ore, 99, u, "Железо", 5)
-        self.assertEqual(self.db.tx_sync(admin.give_ore, 99, u, "Железо", -50), -5)
+    def log_count(self):
+        return self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM admin_log").fetchone()[0])
+
+    # --- права ---
+    def test_permissions_server_side(self):
         with self.assertRaises(GameError):
-            self.db.tx_sync(admin.give_ore, 99, u, "Мусор", 1)
+            self.db.tx_sync(adm.money_edit, 1, self.u, 100)          # обычный игрок
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.money_edit, 50, self.u, 100)         # модератор не правит деньги
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.give_item, 50, self.u, "res_coal", 1)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.server_stats, 1)
+        self.assertEqual(self.db.tx_sync(adm.money_edit, 60, self.u, 100), 100)
+        self.assertEqual(self.log_count(), 1)                        # одно действие в журнале
+
+    def test_only_owner_manages_roles(self):
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.role_set, 60, self.u, "admin")
+        self.db.tx_sync(adm.role_set, 99, self.u, "moderator")
+        self.assertEqual(self.db.read_sync(perms.role_of, self.u), "moderator")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.role_set, 99, 99, "admin")           # владельца менять нельзя
+        self.db.tx_sync(adm.role_del, 99, self.u)
+        self.assertIsNone(self.db.read_sync(perms.role_of, self.u))
+
+    def test_cannot_punish_higher_or_equal_rank(self):
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.punish, 50, 60, "warn", None, "x")   # модератор -> админ
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.punish, 60, 99, "ban", 60, "x")      # админ -> владелец
+
+    # --- деньги / предметы / vip ---
+    def test_money_edit_clamps_and_logs(self):
+        self.assertEqual(self.db.tx_sync(adm.money_edit, 99, self.u, 500, "тест"), 500)
+        self.assertEqual(self.db.tx_sync(adm.money_edit, 99, self.u, -10 ** 6), -1500)
+        self.assertEqual(self.row(self.u)["balance"], 0)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.money_edit, 99, 12345, 10)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.money_edit, 99, self.u, 0)
+        row = self.db.read_sync(lambda c: c.execute("SELECT * FROM ledger WHERE reason LIKE 'admin_money%' ORDER BY id").fetchall())
+        self.assertEqual([r["actor"] for r in row], ["admin:99", "admin:99"])
+        self.assertTrue(all(r["op_id"] for r in row))
+
+    def test_give_take_items_by_id_and_name(self):
+        item, after = self.db.tx_sync(adm.give_item, 99, self.u, "res_iron", 5)
+        self.assertEqual(after, 5)
+        self.db.tx_sync(adm.give_item, 99, self.u, "Золото", 2)      # по названию
+        item, taken = self.db.tx_sync(adm.take_item, 99, self.u, "res_iron", 50)
+        self.assertEqual(taken, 5)                                    # нельзя уйти в минус
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.give_item, 99, self.u, "нет_такого", 1)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.take_item, 99, self.u, "res_iron", 1)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_vip_and_level(self):
+        self.db.tx_sync(adm.set_vip, 99, self.u, 1)
+        self.assertEqual(self.row(self.u)["vip"], 1)
+        self.db.tx_sync(adm.set_level, 99, self.u, 10)
+        self.assertEqual((self.row(self.u)["level"], self.row(self.u)["xp"]), (10, levels.xp_for_level(10)))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.set_level, 99, self.u, 0)
+
+    # --- журналы append-only ---
+    def test_journals_are_append_only(self):
+        self.db.tx_sync(adm.money_edit, 99, self.u, 100)
+        self.db.tx_sync(adm.give_item, 99, self.u, "res_coal", 1)
+        self.db.tx_sync(adm.punish, 99, self.u, "warn", None, "тест")
+        for sql in ("UPDATE ledger SET delta=1", "DELETE FROM ledger", "UPDATE item_journal SET delta=1",
+                    "DELETE FROM item_journal", "UPDATE admin_log SET reason='x'", "DELETE FROM admin_log",
+                    "DELETE FROM penalties"):
+            with self.assertRaises(sqlite3.DatabaseError, msg=sql):
+                self.db.tx_sync(lambda c, q=sql: c.execute(q))
+
+    # --- наказания ---
+    def test_ban_blocks_expires_and_unban(self):
+        self.db.tx_sync(adm.punish, 99, self.u, "ban", 3600, "тест")
+        self.assertIsNotNone(self.db.tx_sync(players.on_update, self.u, "u", "n")[1])
+        self.assertIsNone(self.db.tx_sync(penalties.active_block, self.u, penalties.now() + 7200))   # истёк
+        self.db.tx_sync(adm.punish, 99, self.u, "freeze", None, "навсегда")
+        self.assertEqual(self.db.tx_sync(adm.unpunish, 99, self.u), 1)
+        self.assertIsNone(self.db.tx_sync(players.on_update, self.u, "u", "n")[1])
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.punish, 99, self.u, "ban", 60, "—")     # причина обязательна
+        self.db.tx_sync(adm.punish, 50, self.u, "warn", None, "мат")    # модератор может warn
+
+    # --- подозрения ---
+    def test_flags_big_gain_dedupe_and_review(self):
+        self.db.tx_sync(lambda c: economy.add_money(c, self.u, 6_000_000, "sell_ores"))
+        self.db.tx_sync(lambda c: economy.add_money(c, self.u, 6_000_000, "sell_ores"))
+        flags = self.db.tx_sync(adm.flags_open, 99)
+        self.assertEqual(len(flags), 1)                                  # дубль в 10 минут не плодится
+        self.assertEqual(flags[0]["rule"], "big_gain")
+        self.assertEqual(self.row(self.u)["balance"], 1000 + 12_000_000)  # автоматических наказаний нет
+        self.db.tx_sync(adm.flag_resolve, 60, flags[0]["id"], "ok")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.flag_resolve, 60, flags[0]["id"], "ok")  # повторно нельзя
+        self.assertEqual(self.db.tx_sync(adm.flags_open, 99), [])
+
+    def test_admin_grants_do_not_raise_flags(self):
+        self.db.tx_sync(adm.money_edit, 99, self.u, 900_000_000)
+        self.assertEqual(self.db.tx_sync(adm.flags_open, 99), [])
+
+    def test_flag_freeze_action_freezes(self):
+        self.db.tx_sync(lambda c: economy.add_money(c, self.u, 6_000_000, "daily_bonus"))
+        fid = self.db.tx_sync(adm.flags_open, 99)[0]["id"]
+        self.db.tx_sync(adm.flag_resolve, 99, fid, "freeze")
+        self.assertIsNotNone(self.db.read_sync(penalties.active_block, self.u))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.flag_resolve, 50, fid, "ok")
+
+    # --- история ---
+    def test_history_filters_periods_pagination(self):
+        self.db.tx_sync(adm.money_edit, 99, self.u, 700, "бонус")
+        self.db.tx_sync(adm.give_item, 99, self.u, "res_coal", 3)
+        self.db.tx_sync(adm.punish, 99, self.u, "warn", None, "тест")
+        rows, total = self.db.tx_sync(adm.player_history, 99, self.u, "all", "a", 0)
+        kinds = {r["kind"] for r in rows}
+        self.assertTrue({"money", "item", "admin", "pen"} <= kinds)
+        money_row = [r for r in rows if r["kind"] == "money"][0]
+        self.assertEqual(money_row["after"] - money_row["delta"], 1000)   # «было» → «стало»
+        self.assertEqual(money_row["actor"], "admin:99")
+        self.assertEqual(self.db.tx_sync(adm.player_history, 99, self.u, "money", "a", 0)[1], 1)
+        self.assertEqual(self.db.tx_sync(adm.player_history, 99, self.u, "items", "d", 0)[1], 1)
+        self.assertEqual(self.db.tx_sync(adm.player_history, 99, self.u, "susp", "a", 0)[1], 0)
+        for i in range(10):
+            self.db.tx_sync(adm.money_edit, 99, self.u, 1)
+        page0, total = history.query(self.db._conn, self.u, "money", "a", 0)
+        page1, _ = history.query(self.db._conn, self.u, "money", "a", 1)
+        self.assertEqual((len(page0), len(page1), total), (8, 3, 11))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.player_history, 1, self.u)
+
+    # --- целостность ---
+    def test_integrity_detects_tampering(self):
+        self.db.tx_sync(adm.money_edit, 99, self.u, 100)
+        self.assertEqual(self.db.tx_sync(adm.integrity, 99), [])
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=balance+777 WHERE user_id=?", (self.u,)))
+        issues = self.db.tx_sync(adm.integrity, 99)
+        self.assertTrue(any("balance" in i for i in issues))
+
+    # --- подтверждения, снимки, сброс ---
+    def test_confirmation_is_single_use_and_owned(self):
+        token, preview = self.db.tx_sync(adm.request, 99, "set_balance", {"target": self.u, "value": 5000}, "тест")
+        self.assertEqual(self.row(self.u)["balance"], 1000)             # пока не выполнено
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.confirm, 60, token)                     # чужой токен
+        self.db.tx_sync(adm.confirm, 99, token)
+        self.assertEqual(self.row(self.u)["balance"], 5000)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.confirm, 99, token)                     # повтор
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.request, 50, "set_balance", {"target": self.u, "value": 1}, "x")  # нет права
+
+    def test_race_double_confirm(self):
+        token, _ = self.db.tx_sync(adm.request, 99, "set_balance", {"target": self.u, "value": 0}, "x")
+        ok = []
+        barrier = threading.Barrier(8)
+
+        def w():
+            barrier.wait()
+            try:
+                self.db.tx_sync(adm.confirm, 99, token); ok.append(1)
+            except GameError:
+                pass
+        ts = [threading.Thread(target=w) for _ in range(8)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(len(ok), 1)
+
+    def test_reset_and_restore_roundtrip(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=50000, bank=7000, level=4, xp=2000, vip=1, city='Казань' WHERE user_id=?", (self.u,)))
+        self.db.tx_sync(inventory.add_item, self.u, "res_gold", 6)
+        self.db.tx_sync(lambda c: c.execute("INSERT INTO businesses(user_id,name,level,last_claim) VALUES(?, 'Завод', 2, 5)", (self.u,)))
+        token, preview = self.db.tx_sync(adm.request, 99, "reset", {"target": self.u}, "тест")
+        self.assertIn("СБРОС", preview)
+        self.db.tx_sync(adm.confirm, 99, token)
+        r = self.row(self.u)
+        self.assertEqual((r["balance"], r["bank"], r["level"], r["vip"], r["city"]), (1000, 0, 1, 0, "Москва"))
+        self.assertEqual(self.db.read_sync(inventory.list_items, self.u), [])
+        self.assertEqual(len(self.db.read_sync(businesses.owned, self.u)), 0)
+        snaps = self.db.tx_sync(adm.snapshots_of, 99, self.u)
+        self.assertTrue(snaps)
+        first = snaps[-1]["id"]                                         # снимок «до сброса»
+        token, _ = self.db.tx_sync(adm.request, 99, "restore", {"target": self.u, "snap": first}, "откат")
+        self.db.tx_sync(adm.confirm, 99, token)
+        r = self.row(self.u)
+        self.assertEqual((r["balance"], r["bank"], r["level"], r["vip"], r["city"], r["xp"]), (50000, 7000, 4, 1, "Казань", 2000))
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.u, "res_gold"), 6)
+        self.assertEqual([b["name"] for b in self.db.read_sync(businesses.owned, self.u)], ["Завод"])
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.request, 60, "reset", {"target": self.u}, "x")   # у admin нет права reset
+
+    # --- каталог и настройки ---
+    def test_catalog_create_edit_disable_and_mining_skips(self):
+        self.db.tx_sync(adm.item_create, 99, "gem_ruby", "Рубин", "gem", "legendary", 5_000_000, "Редкий камень")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.item_create, 99, "gem_ruby", "Дубль", "gem", "rare", 1)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.item_create, 99, "Bad Id", "x", "gem", "rare", 1)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.item_create, 50, "gem_opal", "Опал", "gem", "rare", 1)   # модератору нельзя
+        self.db.tx_sync(adm.give_item, 99, self.u, "gem_ruby", 1)
+        self.db.tx_sync(adm.item_edit, 99, "gem_ruby", "value", "6000000")
+        self.assertEqual(self.db.read_sync(catalog.get, "gem_ruby")["value"], 6_000_000)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.item_edit, 99, "gem_ruby", "rarity", "супер")
+        # отключённый предмет не выпадает в шахте
+        self.db.tx_sync(adm.item_edit, 99, "res_diamond", "enabled", "0")
+        class Always:                                                   # «кубик» всегда выбирает самый редкий
+            def random(self): return 0.999
+            def randint(self, a, b): return a
+        name, _ = self.db.tx_sync(mining.mine, self.u, Always(), 10 ** 6)
+        self.assertNotEqual(name, "Алмаз")
+        holders = self.db.read_sync(catalog.holders, "gem_ruby")
+        self.assertEqual(holders[0]["user_id"], self.u)
+
+    def test_settings_bounds_history_and_effect(self):
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.request, 99, "setting", {"key": "mine_cooldown", "value": 1}, "x")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.request, 99, "setting", {"key": "нет", "value": 1}, "x")
+        token, preview = self.db.tx_sync(adm.request, 99, "setting", {"key": "mine_cooldown", "value": 60}, "балансировка")
+        self.assertIn("20 → 60", preview)
+        self.db.tx_sync(adm.confirm, 99, token)
+        rng = random.Random(1)
+        self.db.tx_sync(mining.mine, self.u, rng, 1000)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(mining.mine, self.u, rng, 1000 + 59)
+        self.db.tx_sync(mining.mine, self.u, rng, 1000 + 60)
+        hist = self.db.read_sync(settings.history)
+        self.assertEqual((hist[0]["old_value"], hist[0]["new_value"]), ("20", "60"))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.request, 50, "setting", {"key": "daily_base", "value": 1}, "x")
+
+    def test_stats_and_errors(self):
+        st = self.db.tx_sync(adm.server_stats, 60)
+        self.assertGreaterEqual(st["players"], 3)
+        self.db.tx_sync(adm.record_error, "Boom", "что-то сломалось")
+        self.assertEqual(self.db.tx_sync(adm.errors_recent, 99)[0]["message"], "что-то сломалось")
+
+    def test_find_players(self):
+        self.assertEqual(self.db.tx_sync(adm.find_players, 99, "1")[0]["user_id"], 1)
+        self.assertTrue(self.db.tx_sync(adm.find_players, 99, "игрок"))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.find_players, 1, "игрок")
 
 
 class TestFmt(unittest.TestCase):

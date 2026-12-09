@@ -16,7 +16,7 @@ async def inventory_screen(event, db):
     items = await db.read(inventory.list_items, event.from_user.id)
     lines = ["🎒 <b>Инвентарь</b>"]
     if items:
-        lines += [f"• {esc(r['item'])}: ×{r['amount']}" for r in items]
+        lines += [f"• {esc(r['name'])}: ×{r['amount']}" for r in items]
     else:
         lines.append("Пока пусто. Попробуй сходить в шахту.")
     await reply(event, "\n".join(lines), back_kb(), image="inventory")

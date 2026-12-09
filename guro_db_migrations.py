@@ -110,11 +110,139 @@ CREATE INDEX IF NOT EXISTS idx_loans_user ON loans(user_id, id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_loans_one_active ON loans(user_id) WHERE status IN ('active','overdue');
 """
 
+V5_ADMIN = """
+ALTER TABLE users ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE ledger ADD COLUMN op_id TEXT;
+ALTER TABLE ledger ADD COLUMN actor TEXT;
+CREATE INDEX IF NOT EXISTS idx_ledger_time ON ledger(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS items(
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'misc',
+    rarity TEXT NOT NULL DEFAULT 'common',
+    description TEXT NOT NULL DEFAULT '',
+    image TEXT,
+    value INTEGER NOT NULL DEFAULT 0 CHECK(value >= 0),
+    tradable INTEGER NOT NULL DEFAULT 1,
+    sellable INTEGER NOT NULL DEFAULT 1,
+    usable INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_items_name ON items(name);
+
+CREATE TABLE IF NOT EXISTS item_journal(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    item_id TEXT NOT NULL,
+    delta INTEGER NOT NULL,
+    amount_after INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    actor TEXT,
+    op_id TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_itemj_user ON item_journal(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_itemj_item ON item_journal(item_id, id);
+
+CREATE TABLE IF NOT EXISTS admins(
+    user_id INTEGER PRIMARY KEY, role TEXT NOT NULL, added_by INTEGER, added_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS admin_log(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    op_id TEXT NOT NULL,
+    admin_id INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_id INTEGER,
+    object TEXT,
+    old_value TEXT,
+    new_value TEXT,
+    reason TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_adminlog_target ON admin_log(target_id, id);
+CREATE TABLE IF NOT EXISTS penalties(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    admin_id INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER,
+    status TEXT NOT NULL DEFAULT 'active',
+    revoked_by INTEGER,
+    revoked_at INTEGER,
+    evidence TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_pen_user ON penalties(user_id, status);
+CREATE TABLE IF NOT EXISTS flags(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    rule TEXT NOT NULL,
+    risk TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    op_id TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at INTEGER NOT NULL,
+    resolved_by INTEGER,
+    resolved_at INTEGER,
+    resolution TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_flags_status ON flags(status, id);
+CREATE TABLE IF NOT EXISTS settings(
+    key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_by INTEGER, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings_history(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL, old_value TEXT, new_value TEXT NOT NULL,
+    admin_id INTEGER NOT NULL, reason TEXT, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS snapshots(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL, taken_by INTEGER NOT NULL, reason TEXT, data TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pending_admin(
+    token TEXT PRIMARY KEY, admin_id INTEGER NOT NULL, action TEXT NOT NULL, params TEXT NOT NULL,
+    preview TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS error_log(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL, where_ TEXT, message TEXT NOT NULL
+);
+
+INSERT OR IGNORE INTO items(id,name,category,rarity,description,value,source,created_at) VALUES
+ ('res_coal','Уголь','ore','common','Базовое топливо для промышленности.',8,'Шахта',0),
+ ('res_iron','Железо','ore','common','Основа металлургии и производства деталей.',20,'Шахта',0),
+ ('res_gold','Золото','ore','rare','Благородный металл: ценится на рынке.',75,'Шахта',0),
+ ('res_diamond','Алмаз','ore','epic','Редкий драгоценный камень.',250,'Шахта',0);
+UPDATE inventory SET item='res_coal' WHERE item='Уголь';
+UPDATE inventory SET item='res_iron' WHERE item='Железо';
+UPDATE inventory SET item='res_gold' WHERE item='Золото';
+UPDATE inventory SET item='res_diamond' WHERE item='Алмаз';
+UPDATE player_stats SET key='mined:res_coal' WHERE key='mined:Уголь';
+UPDATE player_stats SET key='mined:res_iron' WHERE key='mined:Железо';
+UPDATE player_stats SET key='mined:res_gold' WHERE key='mined:Золото';
+UPDATE player_stats SET key='mined:res_diamond' WHERE key='mined:Алмаз';
+
+CREATE TRIGGER IF NOT EXISTS trg_ledger_ro_upd BEFORE UPDATE ON ledger BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_ledger_ro_del BEFORE DELETE ON ledger BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_itemj_ro_upd BEFORE UPDATE ON item_journal BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_itemj_ro_del BEFORE DELETE ON item_journal BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_adminlog_ro_upd BEFORE UPDATE ON admin_log BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_adminlog_ro_del BEFORE DELETE ON admin_log BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_setthist_ro_upd BEFORE UPDATE ON settings_history BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_setthist_ro_del BEFORE DELETE ON settings_history BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_pen_no_del BEFORE DELETE ON penalties BEGIN SELECT RAISE(ABORT,'append_only'); END;
+"""
+
 MIGRATIONS = [
     (1, "baseline_v0_3", V1_BASELINE),
     (2, "ledger_indexes_guards", V2_LEDGER_GUARDS),
     (3, "player_stats", V3_STATS),
     (4, "bank_deposits_loans", V4_BANK),
+    (5, "admin_catalog_journal", V5_ADMIN),
 ]
 LATEST = MIGRATIONS[-1][0]
 

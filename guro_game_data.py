@@ -6,7 +6,14 @@ CITIES = {
     "Санкт-Петербург": {"cost": 5000, "income": 1.25, "desc": "Город больших возможностей"},
     "Новосибирск": {"cost": 8000, "income": 1.4, "desc": "Промышленный центр"},
 }
-ORE_PRICE = {"Уголь": 8, "Железо": 20, "Золото": 75, "Алмаз": 250}
+# Каталог стартовых предметов (id, название, категория, редкость, цена, описание). Источник правды после
+# первого запуска — таблица items в БД (админ может менять цену, флаги, включать и отключать предметы).
+SEED_ITEMS = [
+    ("res_coal", "Уголь", "ore", "common", 8, "Базовое топливо для промышленности."),
+    ("res_iron", "Железо", "ore", "common", 20, "Основа металлургии и производства деталей."),
+    ("res_gold", "Золото", "ore", "rare", 75, "Благородный металл: ценится на рынке."),
+    ("res_diamond", "Алмаз", "ore", "epic", 250, "Редкий драгоценный камень."),
+]
 BUSINESSES = {
     "Ларёк": {"price": 1500, "income": 180, "level": 1},
     "Магазин": {"price": 7000, "income": 850, "level": 2},
@@ -15,8 +22,8 @@ BUSINESSES = {
 }
 # (ресурс, шанс, мин, макс)
 MINING = [
-    ("Уголь", 0.58, 1, 4), ("Железо", 0.27, 1, 3),
-    ("Золото", 0.12, 1, 2), ("Алмаз", 0.03, 1, 1),
+    ("res_coal", 0.58, 1, 4), ("res_iron", 0.27, 1, 3),
+    ("res_gold", 0.12, 1, 2), ("res_diamond", 0.03, 1, 1),
 ]
 COOLDOWN = 20
 MINE_XP = 20
@@ -55,3 +62,24 @@ LOAN_STEPS = (1000, 5000, 10000, 25000, 50000)
 LOAN_RATE_PCT = 10
 LOAN_DAYS = 3
 LOAN_LATE_FEE_PCT = 5            # разовый штраф за просрочку, от тела кредита
+
+# --- Администрация, антифрод (этап 3) ---
+ROLES = ("owner", "chief", "admin", "moderator")
+ROLE_TITLES = {"owner": "Владелец", "chief": "Главный администратор", "admin": "Администратор", "moderator": "Модератор"}
+PERMS = {
+    "owner": {"*"},
+    "chief": {"player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
+              "penalty.ban", "penalty.freeze", "catalog.edit", "settings.edit", "snapshot", "reset", "flags",
+              "stats", "integrity", "backup", "adminlog", "errors"},
+    "admin": {"player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
+              "penalty.freeze", "snapshot", "flags", "stats", "integrity", "adminlog", "errors"},
+    "moderator": {"player.view", "history.view", "penalty.warn", "penalty.ban", "penalty.freeze", "flags", "stats"},
+}
+ROLE_RANK = {"owner": 4, "chief": 3, "admin": 2, "moderator": 1}
+PENALTY_KINDS = ("warn", "ban", "freeze")
+FLAG_BIG_GAIN = 5_000_000            # разовое начисление из игровых источников — на проверку
+FLAG_RATE_COUNT = 80                 # столько начислений за минуту — на проверку
+FLAG_DEDUP_SECONDS = 600
+GAIN_RULE_PREFIXES = ("business_income", "sell_ores", "daily_bonus", "referral", "level_reward")
+ADMIN_CONFIRM_TTL = 600
+PAGE_SIZE = 8

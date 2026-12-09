@@ -1,0 +1,459 @@
+"""Все административные операции. Каждая: проверка прав → действие → запись в admin_log (append-only)."""
+import json
+
+from guro_errors import GameError
+from guro_fmt import money
+import guro_game_antifraud as antifraud
+import guro_game_catalog as catalog
+import guro_game_inventory as inventory
+import guro_game_levels as levels
+import guro_game_penalties as penalties
+import guro_game_settings as settings
+from guro_game_data import ADMIN_CONFIRM_TTL, ADMIN_MAX_AMOUNT, BUSINESSES, PENALTY_KINDS
+from guro_game_economy import adjust, get_user, new_op_id, now, require_user
+import guro_admin_history as history
+import guro_admin_perms as perms
+
+
+# ---------- журнал ----------
+def log(conn, admin_id, role, action, target=None, obj=None, old=None, new=None, reason=None, op_id=None):
+    op = op_id or new_op_id()
+    conn.execute(
+        "INSERT INTO admin_log(op_id,admin_id,role,action,target_id,object,old_value,new_value,reason,created_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (op, admin_id, role, action, target, obj, None if old is None else str(old), None if new is None else str(new),
+         reason or "—", now()),
+    )
+    return op
+
+
+def admin_log_page(conn, admin_id, page=0, size=8):
+    perms.require(conn, admin_id, "adminlog")
+    rows = conn.execute("SELECT * FROM admin_log ORDER BY id DESC LIMIT ? OFFSET ?", (size, page * size)).fetchall()
+    total = conn.execute("SELECT COUNT(*) FROM admin_log").fetchone()[0]
+    return rows, total
+
+
+# ---------- поиск и карточка ----------
+def find_players(conn, admin_id, query: str, limit=8):
+    perms.require(conn, admin_id, "player.view")
+    q = query.strip().lstrip("@")
+    if not q:
+        raise GameError("Укажи Telegram ID, @username или имя.")
+    if q.isdigit():
+        rows = conn.execute("SELECT * FROM users WHERE user_id=?", (int(q),)).fetchall()
+        if rows:
+            return rows
+    like = f"%{q.lower()}%"
+    return conn.execute(
+        "SELECT * FROM users WHERE ulower(username) LIKE ? OR ulower(first_name) LIKE ? ORDER BY last_seen DESC LIMIT ?",
+        (like, like, limit),
+    ).fetchall()
+
+
+def recent_players(conn, admin_id, limit=8):
+    perms.require(conn, admin_id, "player.view")
+    return conn.execute("SELECT * FROM users ORDER BY last_seen DESC, user_id DESC LIMIT ?", (limit,)).fetchall()
+
+
+def player_card(conn, admin_id, uid):
+    perms.require(conn, admin_id, "player.view")
+    user = require_user(conn, uid)
+    inv = inventory.list_items(conn, uid)
+    biz = conn.execute("SELECT name, COUNT(*) c FROM businesses WHERE user_id=? GROUP BY name", (uid,)).fetchall()
+    return {
+        "user": user,
+        "role": perms.role_of(conn, uid),
+        "items": inv,
+        "businesses": biz,
+        "penalties": penalties.list_for(conn, uid, 5),
+        "block": penalties.active_block(conn, uid),
+        "flags": conn.execute("SELECT COUNT(*) FROM flags WHERE user_id=? AND status='open'", (uid,)).fetchone()[0],
+        "snapshots": conn.execute("SELECT COUNT(*) FROM snapshots WHERE user_id=?", (uid,)).fetchone()[0],
+        "deposits": conn.execute("SELECT COUNT(*), COALESCE(SUM(principal),0) FROM deposits WHERE user_id=? AND status='open'", (uid,)).fetchone()[:],
+        "loan": conn.execute("SELECT * FROM loans WHERE user_id=? AND status IN ('active','overdue')", (uid,)).fetchone(),
+    }
+
+
+def player_history(conn, admin_id, uid, flt="all", period="a", page=0):
+    perms.require(conn, admin_id, "history.view")
+    require_user(conn, uid)
+    return history.query(conn, uid, flt, period, page)
+
+
+# ---------- деньги ----------
+def money_edit(conn, admin_id, target, amount, reason="—"):
+    role = perms.require(conn, admin_id, "money.edit")
+    if amount == 0 or abs(amount) > ADMIN_MAX_AMOUNT:
+        raise GameError("Сумма должна быть ненулевой и не больше 1 000 000 000 000.")
+    user = require_user(conn, target)
+    delta = max(amount, -user["balance"])
+    op = new_op_id()
+    if delta:
+        adjust(conn, target, "balance", delta, f"admin_money:{admin_id}", actor=f"admin:{admin_id}", op_id=op)
+    log(conn, admin_id, role, "money_edit", target, "balance", user["balance"], user["balance"] + delta, reason, op)
+    return delta
+
+
+def _set_balance(conn, admin_id, role, target, value, reason):
+    user = require_user(conn, target)
+    delta = value - user["balance"]
+    op = new_op_id()
+    if delta:
+        adjust(conn, target, "balance", delta, f"admin_set_balance:{admin_id}", actor=f"admin:{admin_id}", op_id=op)
+    log(conn, admin_id, role, "set_balance", target, "balance", user["balance"], value, reason, op)
+
+
+# ---------- предметы ----------
+def give_item(conn, admin_id, target, token, qty, reason="—"):
+    role = perms.require(conn, admin_id, "item.edit")
+    item = catalog.resolve(conn, token)
+    if item is None:
+        raise GameError("Предмет не найден. Поиск: /item название")
+    if qty <= 0 or qty > ADMIN_MAX_AMOUNT:
+        raise GameError("Количество должно быть положительным.")
+    require_user(conn, target)
+    op = new_op_id()
+    after = inventory.add_item(conn, target, item["id"], qty, f"admin_give:{admin_id}", f"admin:{admin_id}", op)
+    log(conn, admin_id, role, "give_item", target, item["id"], after - qty, after, reason, op)
+    return item, after
+
+
+def _take_item(conn, admin_id, role, target, item, qty, reason):
+    require_user(conn, target)
+    have = inventory.amount_of(conn, target, item["id"])
+    qty = min(qty, have)
+    if qty <= 0:
+        raise GameError("У игрока нет этого предмета.")
+    op = new_op_id()
+    after = inventory.take_item(conn, target, item["id"], qty, f"admin_take:{admin_id}", f"admin:{admin_id}", op)
+    log(conn, admin_id, role, "take_item", target, item["id"], after + qty, after, reason, op)
+    return qty
+
+
+def take_item(conn, admin_id, target, token, qty, reason="—"):
+    role = perms.require(conn, admin_id, "item.edit")
+    item = catalog.resolve(conn, token)
+    if item is None:
+        raise GameError("Предмет не найден.")
+    if qty <= 0:
+        raise GameError("Количество должно быть положительным.")
+    return item, _take_item(conn, admin_id, role, target, item, qty, reason)
+
+
+# ---------- VIP / уровень ----------
+def set_vip(conn, admin_id, target, value: int, reason="—"):
+    role = perms.require(conn, admin_id, "vip.edit")
+    user = require_user(conn, target)
+    conn.execute("UPDATE users SET vip=? WHERE user_id=?", (1 if value else 0, target))
+    log(conn, admin_id, role, "set_vip", target, "vip", user["vip"], 1 if value else 0, reason)
+
+
+def set_level(conn, admin_id, target, level: int, reason="—"):
+    role = perms.require(conn, admin_id, "level.edit")
+    if not 1 <= level <= 1000:
+        raise GameError("Уровень: от 1 до 1000.")
+    user = require_user(conn, target)
+    conn.execute("UPDATE users SET level=?, xp=? WHERE user_id=?", (level, levels.xp_for_level(level), target))
+    log(conn, admin_id, role, "set_level", target, "level", f"{user['level']} (xp {user['xp']})",
+        f"{level} (xp {levels.xp_for_level(level)})", reason)
+
+
+# ---------- наказания ----------
+def punish(conn, admin_id, target, kind, seconds, reason):
+    perm = {"warn": "penalty.warn", "ban": "penalty.ban", "freeze": "penalty.freeze"}.get(kind)
+    if perm is None:
+        raise GameError("Вид наказания: warn, ban, freeze.")
+    role = perms.require(conn, admin_id, perm)
+    perms.guard_target(conn, admin_id, target)
+    if not reason or reason == "—":
+        raise GameError("Укажи причину.")
+    pid = penalties.add(conn, admin_id, target, kind, reason, seconds)
+    log(conn, admin_id, role, f"penalty_{kind}", target, f"penalty:{pid}", None,
+        "навсегда" if not seconds else f"{seconds} сек.", reason)
+    return pid
+
+
+def unpunish(conn, admin_id, target, reason="—"):
+    role = perms.require(conn, admin_id, "penalty.ban")
+    n = penalties.revoke(conn, admin_id, target)
+    if not n:
+        raise GameError("Активных блокировок нет.")
+    log(conn, admin_id, role, "penalty_revoke", target, None, n, 0, reason)
+    return n
+
+
+# ---------- подозрительные операции ----------
+def flags_open(conn, admin_id, limit=10):
+    perms.require(conn, admin_id, "flags")
+    return conn.execute("SELECT * FROM flags WHERE status='open' ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+
+def flag_get(conn, admin_id, flag_id):
+    perms.require(conn, admin_id, "flags")
+    row = conn.execute("SELECT * FROM flags WHERE id=?", (flag_id,)).fetchone()
+    if row is None:
+        raise GameError("Случай не найден.")
+    return row
+
+
+def flag_resolve(conn, admin_id, flag_id, action):
+    role = perms.require(conn, admin_id, "flags")
+    flag = flag_get(conn, admin_id, flag_id)
+    if flag["status"] != "open":
+        raise GameError("Случай уже обработан.")
+    status = {"ok": "reviewed", "dismiss": "dismissed", "freeze": "actioned"}.get(action)
+    if status is None:
+        raise GameError("Неизвестное решение.")
+    if action == "freeze":
+        punish(conn, admin_id, flag["user_id"], "freeze", None, f"Подозрительная операция #{flag_id}: {flag['detail']}")
+    cur = conn.execute(
+        "UPDATE flags SET status=?, resolved_by=?, resolved_at=?, resolution=? WHERE id=? AND status='open'",
+        (status, admin_id, now(), action, flag_id),
+    )
+    if cur.rowcount != 1:
+        raise GameError("Случай уже обработан.")
+    log(conn, admin_id, role, f"flag_{action}", flag["user_id"], f"flag:{flag_id}", "open", status, flag["detail"])
+
+
+# ---------- каталог ----------
+def item_get(conn, admin_id, item_id):
+    perms.require(conn, admin_id, "item.edit")
+    return catalog.require(conn, item_id), catalog.holders(conn, item_id), catalog.total_in_world(conn, item_id)
+
+
+def item_create(conn, admin_id, item_id, name, category, rarity, value, description=""):
+    role = perms.require(conn, admin_id, "catalog.edit")
+    catalog.validate_new(item_id, name, rarity, value)
+    if catalog.get(conn, item_id):
+        raise GameError("Предмет с таким ID уже есть.")
+    conn.execute(
+        "INSERT INTO items(id,name,category,rarity,description,value,source,created_at) VALUES(?,?,?,?,?,?,?,?)",
+        (item_id, name.strip(), category.strip() or "misc", rarity, description, value, "Админ", now()),
+    )
+    log(conn, admin_id, role, "item_create", None, item_id, None, name)
+
+
+def item_edit(conn, admin_id, item_id, field, raw):
+    role = perms.require(conn, admin_id, "catalog.edit")
+    item = catalog.require(conn, item_id)
+    if field not in catalog.EDITABLE:
+        raise GameError("Поле: " + ", ".join(catalog.EDITABLE))
+    value = catalog.EDITABLE[field](raw) if catalog.EDITABLE[field] is not int else int(raw)
+    if field == "rarity" and value not in catalog.RARITIES:
+        raise GameError("Редкость: " + ", ".join(catalog.RARITIES))
+    if field in ("value",) and value < 0:
+        raise GameError("Стоимость не может быть отрицательной.")
+    if field in ("tradable", "sellable", "usable", "enabled") and value not in (0, 1):
+        raise GameError("Для флагов: 0 или 1.")
+    conn.execute(f"UPDATE items SET {field}=? WHERE id=?", (value, item_id))
+    log(conn, admin_id, role, "item_edit", None, f"{item_id}.{field}", item[field], value)
+
+
+# ---------- роли ----------
+def role_set(conn, admin_id, target, role):
+    perms.set_role(conn, admin_id, target, role)
+    log(conn, admin_id, "owner", "role_set", target, "role", None, role)
+
+
+def role_del(conn, admin_id, target):
+    perms.del_role(conn, admin_id, target)
+    log(conn, admin_id, "owner", "role_del", target, "role", None, None)
+
+
+# ---------- снимки и восстановление ----------
+def _snapshot_data(conn, uid):
+    u = require_user(conn, uid)
+    fields = ("balance", "bank", "xp", "level", "city", "vip", "last_mine", "last_daily")
+    return json.dumps({
+        "user": {f: u[f] for f in fields},
+        "inventory": [[r["item"], r["amount"]] for r in conn.execute("SELECT item,amount FROM inventory WHERE user_id=? AND amount>0", (uid,))],
+        "businesses": [[r["id"], r["name"], r["level"], r["last_claim"]] for r in conn.execute("SELECT * FROM businesses WHERE user_id=?", (uid,))],
+    }, ensure_ascii=False)
+
+
+def snapshot(conn, admin_id, uid, reason="ручной снимок"):
+    role = perms.require(conn, admin_id, "snapshot")
+    sid = conn.execute(
+        "INSERT INTO snapshots(user_id,taken_by,reason,data,created_at) VALUES(?,?,?,?,?)",
+        (uid, admin_id, reason, _snapshot_data(conn, uid), now()),
+    ).lastrowid
+    log(conn, admin_id, role, "snapshot", uid, f"snapshot:{sid}", None, None, reason)
+    return sid
+
+
+def snapshots_of(conn, admin_id, uid, limit=10):
+    perms.require(conn, admin_id, "snapshot")
+    return conn.execute("SELECT id,reason,taken_by,created_at FROM snapshots WHERE user_id=? ORDER BY id DESC LIMIT ?", (uid, limit)).fetchall()
+
+
+def _restore(conn, admin_id, role, uid, snap_id, reason):
+    row = conn.execute("SELECT * FROM snapshots WHERE id=? AND user_id=?", (snap_id, uid)).fetchone()
+    if row is None:
+        raise GameError("Снимок не найден у этого игрока.")
+    snapshot(conn, admin_id, uid, f"авто перед восстановлением #{snap_id}")
+    data = json.loads(row["data"])
+    cur = require_user(conn, uid)
+    u, op = data["user"], new_op_id()
+    for field in ("balance", "bank"):
+        delta = u[field] - cur[field]
+        if delta:
+            adjust(conn, uid, field, delta, f"admin_restore:{admin_id}", actor=f"admin:{admin_id}", op_id=op)
+    conn.execute("UPDATE users SET xp=?, level=?, city=?, vip=?, last_mine=?, last_daily=? WHERE user_id=?",
+                 (u["xp"], u["level"], u["city"], u["vip"], u["last_mine"], u["last_daily"], uid))
+    want = {i: a for i, a in data["inventory"]}
+    have = {r["item"]: r["amount"] for r in conn.execute("SELECT item,amount FROM inventory WHERE user_id=?", (uid,))}
+    for item in set(want) | set(have):
+        diff = want.get(item, 0) - have.get(item, 0)
+        if diff > 0:
+            inventory.add_item(conn, uid, item, diff, f"admin_restore:{admin_id}", f"admin:{admin_id}", op)
+        elif diff < 0:
+            inventory.take_item(conn, uid, item, -diff, f"admin_restore:{admin_id}", f"admin:{admin_id}", op)
+    conn.execute("DELETE FROM businesses WHERE user_id=?", (uid,))
+    for bid, name, level, last_claim in data["businesses"]:
+        conn.execute("INSERT INTO businesses(id,user_id,name,level,last_claim) VALUES(?,?,?,?,?)", (bid, uid, name, level, last_claim))
+    log(conn, admin_id, role, "restore", uid, f"snapshot:{snap_id}", None, None, reason, op)
+
+
+def _reset(conn, admin_id, role, uid, reason):
+    snapshot(conn, admin_id, uid, "авто перед сбросом прогресса")
+    cur = require_user(conn, uid)
+    op = new_op_id()
+    for field, start in (("balance", 1000), ("bank", 0)):
+        delta = start - cur[field]
+        if delta:
+            adjust(conn, uid, field, delta, f"admin_reset:{admin_id}", actor=f"admin:{admin_id}", op_id=op)
+    conn.execute("UPDATE users SET xp=0, level=1, city='Москва', vip=0, last_mine=0, last_daily=NULL WHERE user_id=?", (uid,))
+    for r in conn.execute("SELECT item,amount FROM inventory WHERE user_id=? AND amount>0", (uid,)).fetchall():
+        inventory.take_item(conn, uid, r["item"], r["amount"], f"admin_reset:{admin_id}", f"admin:{admin_id}", op)
+    conn.execute("DELETE FROM businesses WHERE user_id=?", (uid,))
+    conn.execute("UPDATE deposits SET status='cancelled', closed_at=?, payout=0 WHERE user_id=? AND status='open'", (now(), uid))
+    conn.execute("UPDATE loans SET status='cancelled', closed_at=? WHERE user_id=? AND status IN ('active','overdue')", (now(), uid))
+    log(conn, admin_id, role, "reset_player", uid, "progress", None, None, reason, op)
+
+
+# ---------- подтверждения опасных операций ----------
+def request(conn, admin_id, action, params: dict, reason="—"):
+    """Готовит опасную операцию: показывает, что изменится, и ждёт подтверждения (одноразовый токен)."""
+    role = None
+    target = params.get("target")
+    if action == "set_balance":
+        role = perms.require(conn, admin_id, "money.edit")
+        u = require_user(conn, target)
+        if not 0 <= params["value"] <= ADMIN_MAX_AMOUNT:
+            raise GameError("Некорректный баланс.")
+        preview = f"Установить баланс игрока {target}: {money(u['balance'])} → {money(params['value'])}"
+    elif action == "take_item":
+        role = perms.require(conn, admin_id, "item.edit")
+        item = catalog.resolve(conn, params["item"])
+        if item is None:
+            raise GameError("Предмет не найден.")
+        require_user(conn, target)
+        params["item"] = item["id"]
+        preview = f"Изъять {params['qty']} × {item['name']} у игрока {target} (есть {inventory.amount_of(conn, target, item['id'])})"
+    elif action == "reset":
+        role = perms.require(conn, admin_id, "reset")
+        perms.guard_target(conn, admin_id, target)
+        u = require_user(conn, target)
+        preview = (f"СБРОС ПРОГРЕССА игрока {target}: баланс {money(u['balance'])}, банк {money(u['bank'])}, "
+                   f"уровень {u['level']}, предметы и предприятия будут обнулены. Снимок для восстановления создаётся автоматически.")
+    elif action == "restore":
+        role = perms.require(conn, admin_id, "snapshot")
+        perms.require(conn, admin_id, "reset")
+        preview = f"Восстановить игрока {target} из снимка #{params['snap']} (текущее состояние сохранится отдельным снимком)."
+    elif action == "setting":
+        role = perms.require(conn, admin_id, "settings.edit")
+        value = settings.validate(params["key"], params["value"])
+        preview = f"Настройка {params['key']}: {settings.get(conn, params['key'])} → {value}"
+    elif action == "ban":
+        role = perms.require(conn, admin_id, "penalty.ban")
+        perms.guard_target(conn, admin_id, target)
+        require_user(conn, target)
+        preview = f"БЕССРОЧНЫЙ БАН игрока {target}. Причина: {reason}"
+    else:
+        raise GameError("Неизвестная операция.")
+    params["reason"] = reason
+    token = new_op_id()
+    conn.execute("DELETE FROM pending_admin WHERE created_at<?", (now() - ADMIN_CONFIRM_TTL,))
+    conn.execute("INSERT INTO pending_admin(token,admin_id,action,params,preview,created_at) VALUES(?,?,?,?,?,?)",
+                 (token, admin_id, action, json.dumps({"a": action, **params}, ensure_ascii=False), preview, now()))
+    log(conn, admin_id, role, f"request_{action}", target, None, None, None, f"ожидает подтверждения: {preview}")
+    return token, preview
+
+
+def confirm(conn, admin_id, token):
+    """Выполняет подготовленную операцию ровно один раз."""
+    row = conn.execute("SELECT * FROM pending_admin WHERE token=? AND admin_id=?", (token, admin_id)).fetchone()
+    if row is None or row["created_at"] < now() - ADMIN_CONFIRM_TTL:
+        raise GameError("Подтверждение устарело или уже использовано.")
+    if conn.execute("DELETE FROM pending_admin WHERE token=? AND admin_id=?", (token, admin_id)).rowcount != 1:
+        raise GameError("Подтверждение уже использовано.")
+    p = json.loads(row["params"])
+    action, target, reason = p["a"], p.get("target"), p.get("reason", "—")
+    if action == "set_balance":
+        role = perms.require(conn, admin_id, "money.edit")
+        _set_balance(conn, admin_id, role, target, p["value"], reason)
+    elif action == "take_item":
+        role = perms.require(conn, admin_id, "item.edit")
+        item = catalog.require(conn, p["item"])
+        _take_item(conn, admin_id, role, target, item, p["qty"], reason)
+    elif action == "reset":
+        role = perms.require(conn, admin_id, "reset")
+        perms.guard_target(conn, admin_id, target)
+        _reset(conn, admin_id, role, target, reason)
+    elif action == "restore":
+        role = perms.require(conn, admin_id, "reset")
+        _restore(conn, admin_id, role, target, p["snap"], reason)
+    elif action == "setting":
+        role = perms.require(conn, admin_id, "settings.edit")
+        old = settings.apply(conn, admin_id, p["key"], p["value"], reason)
+        log(conn, admin_id, role, "setting", None, p["key"], old, p["value"], reason)
+    elif action == "ban":
+        punish(conn, admin_id, target, "ban", None, reason)
+    return row["preview"]
+
+
+def cancel(conn, admin_id, token):
+    conn.execute("DELETE FROM pending_admin WHERE token=? AND admin_id=?", (token, admin_id))
+
+
+# ---------- статистика, целостность, ошибки ----------
+def server_stats(conn, admin_id):
+    perms.require(conn, admin_id, "stats")
+    t = now()
+    q = lambda sql, *a: conn.execute(sql, a).fetchone()[0]  # noqa: E731
+    return {
+        "players": q("SELECT COUNT(*) FROM users"),
+        "active_24h": q("SELECT COUNT(*) FROM users WHERE last_seen>=?", t - 86400),
+        "active_7d": q("SELECT COUNT(*) FROM users WHERE last_seen>=?", t - 7 * 86400),
+        "money": q("SELECT COALESCE(SUM(balance+bank),0) FROM users"),
+        "in_deposits": q("SELECT COALESCE(SUM(principal),0) FROM deposits WHERE status='open'"),
+        "debt": q("SELECT COALESCE(SUM(principal+interest+late_fee-repaid),0) FROM loans WHERE status IN ('active','overdue')"),
+        "items": q("SELECT COALESCE(SUM(amount),0) FROM inventory"),
+        "catalog": q("SELECT COUNT(*) FROM items"),
+        "businesses": q("SELECT COUNT(*) FROM businesses"),
+        "banned": q("SELECT COUNT(DISTINCT user_id) FROM penalties WHERE status='active' AND kind IN ('ban','freeze')"),
+        "flags": q("SELECT COUNT(*) FROM flags WHERE status='open'"),
+        "ledger": q("SELECT COUNT(*) FROM ledger"),
+        "admin_actions": q("SELECT COUNT(*) FROM admin_log"),
+    }
+
+
+def integrity(conn, admin_id):
+    perms.require(conn, admin_id, "integrity")
+    return antifraud.integrity_check(conn)
+
+
+def errors_recent(conn, admin_id, limit=8):
+    perms.require(conn, admin_id, "errors")
+    return conn.execute("SELECT * FROM error_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+
+def record_error(conn, where_, message):
+    conn.execute("INSERT INTO error_log(created_at,where_,message) VALUES(?,?,?)", (now(), where_, str(message)[:900]))
+    conn.execute("DELETE FROM error_log WHERE id<(SELECT MAX(id)-500 FROM error_log)")
+
+
+def settings_list(conn, admin_id):
+    perms.require(conn, admin_id, "settings.edit")
+    return [(k, settings.get(conn, k), *settings.DEFS[k][:2], settings.DEFS[k][3]) for k in settings.DEFS], settings.history(conn)

@@ -1,6 +1,7 @@
 import guro_game_businesses as businesses
 import guro_game_counters as counters
 import guro_game_levels as levels
+import guro_game_penalties as penalties
 import guro_game_stats as rankings
 from guro_game_data import BUSINESSES, REFERRAL_INVITER, REFERRAL_NEW
 from guro_game_economy import add_money, get_user, now, require_user
@@ -46,3 +47,12 @@ def profile(conn, uid: int) -> dict:
         "title": levels.title_for_level(user["level"]),
         "progress": levels.progress(user["xp"], user["level"]),
     }
+
+
+def on_update(conn, uid: int, username: str, first_name: str):
+    """Регистрация/обновление имени/отметка активности/проверка блокировки — одной транзакцией.
+    Возвращает (is_new, активная блокировка или None)."""
+    is_new = ensure_user(conn, uid, username, first_name)
+    t = now()
+    conn.execute("UPDATE users SET last_seen=? WHERE user_id=? AND last_seen<?", (t, uid, t - 60))
+    return is_new, penalties.active_block(conn, uid, t)

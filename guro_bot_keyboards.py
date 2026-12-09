@@ -5,7 +5,7 @@ from guro_fmt import gshort, money
 from guro_game_stats import KINDS
 
 
-def main_kb():
+def main_kb(staff: bool = False):
     kb = InlineKeyboardBuilder()
     for label, data in [
         ("👤 Профиль", "profile"), ("⛏ Шахта", "mine"),
@@ -16,7 +16,9 @@ def main_kb():
         ("❓ Помощь", "help"),
     ]:
         kb.button(text=label, callback_data=data)
-    kb.adjust(2, 2, 2, 2, 2, 1)
+    if staff:
+        kb.button(text="🛠 Администрация", callback_data="adm")
+    kb.adjust(2, 2, 2, 2, 2, 1, 1)
     return kb.as_markup()
 
 

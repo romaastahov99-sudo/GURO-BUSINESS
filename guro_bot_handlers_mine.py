@@ -6,7 +6,8 @@ from guro_bot_keyboards import main_kb
 from guro_errors import GameError
 from guro_fmt import esc
 import guro_game_mining as mining
-from guro_game_data import COOLDOWN, MINE_XP
+import guro_game_settings as settings
+from guro_game_data import MINE_XP
 
 router = Router()
 
@@ -20,6 +21,7 @@ async def mine_screen(event, db):
     except GameError as e:
         await fail(event, str(e))
         return
+    cooldown = await db.read(settings.get, "mine_cooldown")
     text = (f"⛏ <b>Добыча завершена!</b>\nТы добыл: <b>{esc(item)} × {qty}</b>\n⭐ +{MINE_XP} XP\n\n"
-            f"Следующая добыча через {COOLDOWN} секунд." + levelup_text(events))
+            f"Следующая добыча через {cooldown} секунд." + levelup_text(events))
     await reply(event, text, main_kb(), image="mine")

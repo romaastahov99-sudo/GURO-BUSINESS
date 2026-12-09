@@ -24,6 +24,8 @@ class Database:
         os.makedirs(folder, exist_ok=True)
         conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=15)
         conn.row_factory = sqlite3.Row
+        # lower() в SQLite понимает только латиницу; для поиска по русским именам нужна своя функция
+        conn.create_function("ulower", 1, lambda s: s.lower() if isinstance(s, str) else s, deterministic=True)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=FULL")
         conn.execute("PRAGMA foreign_keys=ON")

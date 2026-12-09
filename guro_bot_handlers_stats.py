@@ -5,7 +5,7 @@ from guro_bot_common import reply
 from guro_bot_keyboards import back_kb, top_kb
 from guro_fmt import esc, money
 import guro_game_stats as stats
-from guro_game_data import COOLDOWN
+import guro_game_settings as settings
 
 router = Router()
 
@@ -16,7 +16,7 @@ HELP = (
     "/mine — шахта · /sell — продать руду · /inventory — инвентарь\n"
     "/business — бизнес · /city — города · /bank — банк (вклады, кредит, история)\n"
     "/daily — бонус · /top — рейтинги · /world — статистика мира\n\n"
-    f"⛏ Шахта: добыча раз в {COOLDOWN} секунд.\n"
+    "⛏ Шахта: добыча раз в {cooldown} секунд.\n"
     "🏪 Бизнес: доход копится каждый час, максимум 24 часа за один сбор.\n"
     "⭐ Опыт дают добыча, покупки, сбор дохода, продажа и бонус. За новый уровень — награда."
 )
@@ -64,5 +64,6 @@ async def world_screen(event, db):
 
 @router.message(Command("help"))
 @router.callback_query(F.data == "help")
-async def help_screen(event):
-    await reply(event, HELP, back_kb(), image="main")
+async def help_screen(event, db):
+    cooldown = await db.read(settings.get, "mine_cooldown")
+    await reply(event, HELP.replace("{cooldown}", str(cooldown)), back_kb(), image="main")

@@ -46,6 +46,9 @@ class Settings:
     admin_ids = frozenset({1})
 
 
+perms = _m("admin.perms")
+
+
 def call(fn, event, **extra):
     names = inspect.signature(fn).parameters
     kwargs = {k: v for k, v in extra.items() if k in names}
@@ -59,6 +62,7 @@ class Base(unittest.TestCase):
         migrate(path, os.path.join(self.tmp.name, "bk"))
         self.db = Database(path)
         self.db.open()
+        perms.configure({1})
         self.user = FakeUser(1)
         self.db.tx_sync(players.ensure_user, 1, "u", BAD_NAME)
         self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=200000 WHERE user_id=1"))
@@ -84,7 +88,7 @@ class Base(unittest.TestCase):
         raise AssertionError(f"нет обработчика {kind}:{key}")
 
     def msg(self, command, args=None):
-        m = T.Message("/" + command, self.user)
+        m = T.Message("/" + command + (" " + args if args else ""), self.user)
         fn = self.handler("message", command)
         cmd = type("C", (), {"args": args})()
         call(fn, m, db=self.db, settings=Settings, command=cmd, is_new=False)
@@ -127,7 +131,7 @@ class TestHandlers(Base):
             markup = [o[2] for o in m.out if o[2]]
             for kb in markup:
                 for b in kb:
-                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall")):
+                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:")):
                         queue.append(b["callback_data"])
         self.assertGreater(len(seen), 15)
 
@@ -258,6 +262,131 @@ class TestHandlers(Base):
             path = media._find(key)
             self.assertIsNotNone(path, f"нет картинки {key}")
             self.assertLess(os.path.getsize(path), 200 * 1024)
+
+    # ---------- администрация ----------
+    def _confirm_token(self, m):
+        for o in m.out:
+            for b in (o[2] or []):
+                if b["callback_data"].startswith("admc:"):
+                    return b["callback_data"]
+        raise AssertionError("нет кнопки подтверждения")
+
+    def test_admin_panel_and_sections_open(self):
+        self.db.tx_sync(players.ensure_user, 2, "bob", "Боб")
+        t = texts(self.msg("admin"))
+        self.assertIn("Администрация", t)
+        self.assertIn("Владелец", t)
+        for data in ("adm", "admpl", "admp:2", "admh:2:all:a:0", "admh:2:money:d:0", "admi:2", "admpen:2", "admpena", "admfl", "admst",
+                     "admint", "admerr", "admlog:0", "admset", "admit:0", "admiti:res_coal", "admsnap:2"):
+            c, m = self.cb(data)
+            self.assertFalse(c.alerts and c.alerts[0][1], f"{data}: неожиданная ошибка {c.alerts}")
+            self.assertTrue(texts(m) or c.alerts, f"{data}: пустой экран")
+        self.assertIn("Каталог", texts(self.cb("admit:0")[1]))
+
+    def test_non_staff_has_no_access(self):
+        self.user = FakeUser(5)
+        self.db.tx_sync(players.ensure_user, 5, "x", "Обычный")
+        self.assertIn("только администрации", texts(self.msg("admin")))
+        for data in ("adm", "admpl", "admst", "admit:0"):
+            c, m = self.cb(data)
+            self.assertTrue(c.alerts and c.alerts[0][1], data)
+        self.msg("givemoney", "5 1000000")
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT balance FROM users WHERE user_id=5").fetchone()[0]), 1000)
+        self.assertIn("Недостаточно прав", texts(self.msg("giveitem", "5 res_coal 5")))
+        c, m = self.cb("admm:5:1000000")
+        self.assertTrue(c.alerts[0][1])
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT balance FROM users WHERE user_id=5").fetchone()[0]), 1000)
+
+    def test_main_menu_shows_admin_button_only_for_staff(self):
+        c, m = self.cb("home")
+        self.assertIn("adm", [b["callback_data"] for o in m.out for b in (o[2] or [])])
+        self.user = FakeUser(7)
+        self.db.tx_sync(players.ensure_user, 7, "z", "Z")
+        c, m = self.cb("home")
+        self.assertNotIn("adm", [b["callback_data"] for o in m.out for b in (o[2] or [])])
+
+    def test_admin_commands_end_to_end(self):
+        self.db.tx_sync(players.ensure_user, 2, "bob", "Боб")
+        found = self.msg("find", "боб")
+        self.assertIn("Боб", " ".join(b["text"] for o in found.out for b in (o[2] or [])))
+        self.assertIn("изменён", texts(self.msg("givemoney", "2 500 бонус")))
+        self.assertIn("Выдано", texts(self.msg("giveitem", "2 Золото 3 тест")))
+        self.assertIn("Изъято", texts(self.msg("takeitem", "2 res_gold 1")))
+        found = self.msg("item", "золото")
+        self.assertIn("Золото", " ".join(b["text"] for o in found.out for b in (o[2] or [])))
+        self.assertIn("Предмет создан", texts(self.msg("newitem", "gem_ruby|Рубин|gem|legendary|5000000|Редкий")))
+        self.assertIn("Сохранено", texts(self.msg("itemset", "gem_ruby value 6000000")))
+        self.assertIn("Предупреждение", texts(self.msg("warn", "2 мат")))
+        self.assertIn("Наказание применено", texts(self.msg("ban", "2 2h спам")))
+        self.assertIn("снята", texts(self.msg("unban", "2")))
+        self.assertIn("Формат", texts(self.msg("ban", "2")))
+        self.assertIn("Снимок", texts(self.msg("snapshot", "2")))
+        self.assertIn("Снимки", texts(self.msg("snapshots", "2")))
+        self.assertIn("Администрация", texts(self.msg("roles")))
+        row = self.db.read_sync(lambda c: c.execute("SELECT balance FROM users WHERE user_id=2").fetchone()[0])
+        self.assertEqual(row, 1500)
+        n = self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM admin_log").fetchone()[0])
+        self.assertGreaterEqual(n, 9)
+
+    def test_dangerous_commands_need_confirmation(self):
+        self.db.tx_sync(players.ensure_user, 2, "bob", "Боб")
+        m = self.msg("setbalance", "2 777 причина")
+        self.assertIn("Подтверди", texts(m))
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT balance FROM users WHERE user_id=2").fetchone()[0]), 1000)
+        token = self._confirm_token(m)
+        self.cb(token)
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT balance FROM users WHERE user_id=2").fetchone()[0]), 777)
+        c, m2 = self.cb(token)   # повторное нажатие
+        self.assertTrue(c.alerts[0][1])
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT balance FROM users WHERE user_id=2").fetchone()[0]), 777)
+
+    def test_permanent_ban_blocks_player_in_middleware(self):
+        import asyncio as aio
+        self.db.tx_sync(players.ensure_user, 2, "bob", "Боб")
+        m = self.msg("ban", "2 perm мошенничество")
+        self.cb(self._confirm_token(m))
+        mw = _m("bot.middlewares").EnsureUserMiddleware()
+        called = []
+
+        async def handler(event, data):
+            called.append(1)
+        bob = FakeUser(2)
+        ev = T.Message("/me", bob)
+        aio.run(mw(handler, ev, {"event_from_user": bob, "db": self.db}))
+        self.assertEqual(called, [])
+        self.assertIn("заблокирован", texts(ev))
+        cb_ev = T.CallbackQuery("profile", bob, T.Message("", bob))
+        aio.run(mw(handler, cb_ev, {"event_from_user": bob, "db": self.db}))
+        self.assertTrue(cb_ev.alerts[0][1])
+        self.assertEqual(called, [])
+        carol = FakeUser(3)                                  # обычный игрок проходит
+        ev2 = T.Message("/me", carol)
+        aio.run(mw(handler, ev2, {"event_from_user": carol, "db": self.db}))
+        self.assertEqual(called, [1])
+        owner_ev = T.Message("/me", self.user)               # владельца заблокировать нельзя
+        aio.run(mw(handler, owner_ev, {"event_from_user": self.user, "db": self.db}))
+        self.assertEqual(called, [1, 1])
+
+    def test_flag_screens(self):
+        economy = _m("game.economy")
+        self.db.tx_sync(lambda c: economy.add_money(c, 1, 6_000_000, "sell_ores"))
+        c, m = self.cb("admfl")
+        self.assertIn("Подозрительные", texts(m))
+        c, m = self.cb("admf:1")
+        self.assertIn("big_gain", texts(m))
+        c, m = self.cb("admfa:1:ok")
+        self.assertFalse(c.alerts and c.alerts[0][1])
+        c, m = self.cb("admfa:1:ok")
+        self.assertTrue(c.alerts[0][1])
+
+    def test_admin_cards_fit_telegram_limit(self):
+        self.db.tx_sync(players.ensure_user, 2, "bob", "<b>" * 20)
+        for i in range(30):
+            self.db.tx_sync(lambda c, i=i: _m("game.inventory").add_item(c, 2, "res_coal", 1, "mining"))
+        for data in ("admp:2", "admh:2:all:a:0", "admlog:0", "admi:2"):
+            c, m = self.cb(data)
+            for o in m.out:
+                self.assertLessEqual(len(str(o[1])), 4096, data)
 
     def test_admin_only_for_admins(self):
         self.user = FakeUser(5)
