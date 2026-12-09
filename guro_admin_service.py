@@ -4,6 +4,7 @@ import json
 from guro_errors import GameError
 from guro_fmt import money
 import guro_game_antifraud as antifraud
+import guro_game_auction as auction
 import guro_game_catalog as catalog
 import guro_game_inventory as inventory
 import guro_game_levels as levels
@@ -250,6 +251,19 @@ def item_edit(conn, admin_id, item_id, field, raw):
     log(conn, admin_id, role, "item_edit", None, f"{item_id}.{field}", item[field], value)
 
 
+# ---------- аукцион ----------
+def auction_cancel(conn, admin_id, aid, reason="—", notes=None, t=None):
+    role = perms.require(conn, admin_id, "auction.edit")
+    a = auction.withdraw(conn, None, aid, reason, t=t, notes=notes, forced_by=admin_id)
+    log(conn, admin_id, role, "auction_cancel", a["seller_id"], f"auction:{aid}", "active", "cancelled", reason)
+    return a
+
+
+def auctions_active(conn, admin_id, limit=10):
+    perms.require(conn, admin_id, "auction.edit")
+    return auction.active_page(conn, "all", "end", 0, limit)[0]
+
+
 # ---------- роли ----------
 def role_set(conn, admin_id, target, role):
     perms.set_role(conn, admin_id, target, role)
@@ -365,6 +379,12 @@ def request(conn, admin_id, action, params: dict, reason="—"):
         role = perms.require(conn, admin_id, "settings.edit")
         value = settings.validate(params["key"], params["value"])
         preview = f"Настройка {params['key']}: {settings.get(conn, params['key'])} → {value}"
+    elif action == "auction_cancel":
+        role = perms.require(conn, admin_id, "auction.edit")
+        a = auction.get(conn, params["aid"])
+        if a is None or a["status"] != "active":
+            raise GameError("Лот не найден или уже завершён.")
+        preview = f"Снять лот #{a['id']} ({a['item_name']} × {a['qty']}), вернуть предмет продавцу и ставку лидеру."
     elif action == "ban":
         role = perms.require(conn, admin_id, "penalty.ban")
         perms.guard_target(conn, admin_id, target)
@@ -381,7 +401,7 @@ def request(conn, admin_id, action, params: dict, reason="—"):
     return token, preview
 
 
-def confirm(conn, admin_id, token):
+def confirm(conn, admin_id, token, notes=None):
     """Выполняет подготовленную операцию ровно один раз."""
     row = conn.execute("SELECT * FROM pending_admin WHERE token=? AND admin_id=?", (token, admin_id)).fetchone()
     if row is None or row["created_at"] < now() - ADMIN_CONFIRM_TTL:
@@ -408,6 +428,8 @@ def confirm(conn, admin_id, token):
         role = perms.require(conn, admin_id, "settings.edit")
         old = settings.apply(conn, admin_id, p["key"], p["value"], reason)
         log(conn, admin_id, role, "setting", None, p["key"], old, p["value"], reason)
+    elif action == "auction_cancel":
+        auction_cancel(conn, admin_id, p["aid"], reason, notes)
     elif action == "ban":
         punish(conn, admin_id, target, "ban", None, reason)
     return row["preview"]

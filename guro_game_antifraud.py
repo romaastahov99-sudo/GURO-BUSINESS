@@ -52,6 +52,12 @@ def integrity_check(conn):
         issues.append(f"Игрок {r['user_id']}: {r['item']}={r['amount']}, по журналу {r['amount_after']}")
     for r in conn.execute("SELECT user_id,COUNT(*) c FROM loans WHERE status IN ('active','overdue') GROUP BY user_id HAVING c>1"):
         issues.append(f"Несколько активных кредитов у игрока {r['user_id']}")
+    for r in conn.execute("SELECT a.id FROM auctions a LEFT JOIN bids b ON b.auction_id=a.id AND b.status='active' "
+                          "WHERE a.status='active' AND ((a.current_bidder IS NOT NULL AND (b.id IS NULL OR b.amount<>a.current_bid OR b.user_id<>a.current_bidder)) "
+                          "OR (a.current_bidder IS NULL AND b.id IS NOT NULL))"):
+        issues.append(f"Лот {r['id']}: ставка и состояние лота не совпадают")
+    for r in conn.execute("SELECT b.id FROM bids b JOIN auctions a ON a.id=b.auction_id WHERE b.status='active' AND a.status<>'active'"):
+        issues.append(f"Ставка {r['id']} осталась активной у завершённого лота")
     for r in conn.execute("SELECT d.id FROM deposits d LEFT JOIN users u ON u.user_id=d.user_id WHERE u.user_id IS NULL"):
         issues.append(f"Вклад {r['id']} без владельца")
     return issues

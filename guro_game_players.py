@@ -49,6 +49,10 @@ def profile(conn, uid: int) -> dict:
     }
 
 
+def find_by_username(conn, username: str):
+    return conn.execute("SELECT * FROM users WHERE ulower(username)=ulower(?)", (username.lstrip('@'),)).fetchone()
+
+
 def on_update(conn, uid: int, username: str, first_name: str):
     """Регистрация/обновление имени/отметка активности/проверка блокировки — одной транзакцией.
     Возвращает (is_new, активная блокировка или None)."""

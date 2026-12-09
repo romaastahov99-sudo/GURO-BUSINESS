@@ -12,7 +12,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 import guro_admin_perms as perms
 import guro_admin_service as service
-from guro_bot_common import alert, fail, reply
+from guro_bot_common import alert, fail, notify, reply
 from guro_db_backup import backup_file
 from guro_errors import GameError
 from guro_fmt import SEP, clip, esc, fmt_wait, gshort, money
@@ -99,7 +99,7 @@ SECTIONS = [  # (подпись, callback, право)
     ("👥 Игроки", "admpl", "player.view"), ("🚩 Подозрительные", "admfl", "flags"),
     ("🔨 Наказания", "admpena", "penalty.warn"), ("📦 Каталог предметов", "admit:0", "item.edit"),
     ("📊 Статистика", "admst", "stats"), ("🧪 Целостность данных", "admint", "integrity"),
-    ("📜 История админов", "admlog:0", "adminlog"), ("⚙️ Настройки", "admset", "settings.edit"),
+    ("🔨 Аукционы", "admauc", "auction.edit"), ("📜 История админов", "admlog:0", "adminlog"), ("⚙️ Настройки", "admset", "settings.edit"),
     ("🧾 Ошибки", "admerr", "errors"), ("🗄 Резервная копия", "admbk", "backup"),
 ]
 
@@ -241,7 +241,7 @@ async def cb_money(c: CallbackQuery, db):
 KIND_ICON = {"money": "💰", "item": "🎒", "admin": "🛠", "pen": "🔨", "flag": "🚩"}
 REASONS = {"admin_money": "админ: изменение баланса", "admin_give": "админ: выдача предмета", "admin_take": "админ: изъятие",
            "admin_set_balance": "админ: установка баланса", "admin_restore": "админ: восстановление", "admin_reset": "админ: сброс",
-           "business_income": "доход предприятий", "sell_ores": "продажа руды", "daily_bonus": "ежедневный бонус",
+           "business_income": "доход предприятий", "auction_bid": "аукцион: ставка", "auction_refund": "аукцион: возврат ставки", "auction_sale": "аукцион: выручка", "auction_win": "аукцион: выигранный лот", "auction_return": "аукцион: возврат предмета", "auction_escrow": "аукцион: предмет в эскроу", "transfer_out": "перевод: отправлено", "transfer_in": "перевод: получено", "sell_ores": "продажа руды", "daily_bonus": "ежедневный бонус",
            "level_reward": "награда за уровень", "mining": "добыча в шахте", "bank_deposit": "банк: пополнение счёта",
            "bank_withdraw": "банк: снятие", "term_open": "вклад: открытие", "term_payout": "вклад: выплата",
            "term_early": "вклад: досрочное закрытие", "loan_take": "кредит: получение", "loan_repay": "кредит: погашение",
@@ -321,7 +321,10 @@ async def _ask(m: Message, db, action, params, reason):
 
 @router.callback_query(F.data.startswith("admc:"))
 async def cb_confirm(c: CallbackQuery, db):
-    preview = await _run(c, db, service.confirm, c.from_user.id, c.data.split(":", 1)[1])
+    notes = []
+    preview = await _run(c, db, service.confirm, c.from_user.id, c.data.split(":", 1)[1], notes)
+    if notes:
+        await notify(c.bot, notes)
     if preview is not None:
         await reply(c, f"✅ Выполнено:\n{esc(preview)}", _kb([], back="adm"))
 
@@ -749,6 +752,25 @@ async def _send_backup(bot, chat_id, db):
 async def cmd_backup(m: Message, db):
     if await _guard(m, db, "backup"):
         await _send_backup(m.bot, m.from_user.id, db)
+
+
+# ---------- аукционы (админ) ----------
+@router.callback_query(F.data == "admauc")
+async def cb_adm_auctions(c: CallbackQuery, db):
+    rows = await _read(c, db, lambda conn, a: service.auctions_active(conn, a), c.from_user.id)
+    if rows is None:
+        return
+    items = [(f"Снять #{a['id']} · {clip(a['item_name'], 12)}×{a['qty']} · {gshort(a['current_bid'] or a['start_price'])}", f"admaucx:{a['id']}") for a in rows]
+    await reply(c, "🔨 <b>Активные аукционы</b>\nКнопка снимает лот (ставки и предмет возвращаются). Нужно подтверждение.", _kb(items))
+
+
+@router.callback_query(F.data.startswith("admaucx:"))
+async def cb_adm_auction_cancel(c: CallbackQuery, db):
+    aid = int(c.data.split(":", 1)[1])
+    res = await _run(c, db, service.request, c.from_user.id, "auction_cancel", {"aid": aid, "target": None}, "решение администрации")
+    if res:
+        token, preview = res
+        await reply(c, f"⚠️ <b>Подтверди действие</b>\n{esc(preview)}", _confirm_kb(token))
 
 
 # ---------- снимки, восстановление, сброс ----------

@@ -32,7 +32,7 @@ from aiogram import types as T  # noqa: E402
 Database = _m("db.connection").Database
 migrate = _m("db.migrations").migrate
 players = _m("game.players")
-HANDLER_NAMES = ["admin", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
+HANDLER_NAMES = ["admin", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
 ROUTERS = [_m("bot.handlers." + n).router for n in HANDLER_NAMES]
 BAD_NAME = "<b>Хакер</b> & Ко"
 
@@ -131,7 +131,7 @@ class TestHandlers(Base):
             markup = [o[2] for o in m.out if o[2]]
             for kb in markup:
                 for b in kb:
-                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:")):
+                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:")):
                         queue.append(b["callback_data"])
         self.assertGreater(len(seen), 15)
 
@@ -387,6 +387,92 @@ class TestHandlers(Base):
             c, m = self.cb(data)
             for o in m.out:
                 self.assertLessEqual(len(str(o[1])), 4096, data)
+
+    # ---------- переводы и аукцион ----------
+    def _second(self):
+        self.db.tx_sync(players.ensure_user, 2, "bob", "Боб")
+        return FakeUser(2, "Боб")
+
+    def test_pay_by_reply_notifies_and_is_idempotent(self):
+        bob = self._second()
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET level=5, balance=50000 WHERE user_id=1"))
+        reply_to = T.Message("привет", bob)
+        m = T.Message("/pay 1k", self.user, reply_to=reply_to)
+        call(self.handler("message", "pay"), m, db=self.db)
+        self.assertIn("перевёл", texts(m))
+        bal = lambda u: self.db.read_sync(lambda c: c.execute("SELECT balance FROM users WHERE user_id=?", (u,)).fetchone()[0])
+        self.assertEqual((bal(1), bal(2)), (50000 - 1010, 2000))
+        call(self.handler("message", "pay"), m, db=self.db)               # то же сообщение повторно
+        self.assertEqual(bal(2), 2000)
+        m2 = T.Message("/pay 2 1000000000", self.user)
+        call(self.handler("message", "pay"), m2, db=self.db)
+        self.assertIn("лимит", texts(m2))
+        self.assertEqual(bal(2), 2000)
+        m3 = T.Message("/pay 1 5", self.user)
+        call(self.handler("message", "pay"), m3, db=self.db)
+        self.assertIn("самому себе", texts(m3))
+        self.assertIn("Переводы", texts(self.msg("pay")))
+        self.assertIn("Последние переводы", texts(self.msg("transfers")))
+
+    def test_send_item_by_reply(self):
+        bob = self._second()
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET level=5 WHERE user_id=1"))
+        self.db.tx_sync(_m("game.inventory").add_item, 1, "res_gold", 4)
+        m = T.Message("/send Золото 3", self.user, reply_to=T.Message("x", bob))
+        call(self.handler("message", "send"), m, db=self.db)
+        self.assertIn("передал", texts(m))
+        self.assertEqual(self.db.read_sync(_m("game.inventory").amount_of, 2, "res_gold"), 3)
+
+    def test_auction_flow_through_telegram_layer(self):
+        bob = self._second()
+        inv = _m("game.inventory")
+        self.db.tx_sync(inv.add_item, 1, "res_gold", 10)
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=100000 WHERE user_id IN (1,2)"))
+        m = self.msg("aucnew", "Золото 4 1k 24 выкуп=20k резерв=5k для коллекции")
+        self.assertIn("Лот #1", texts(m))
+        self.assertIn("Резервная цена", texts(m))
+        self.assertIn("Аукцион", texts(self.msg("auction")))
+        self.assertIn("Лоты", texts(self.cb("aucl:all:end:0")[1]))
+        found = self.msg("aucfind", "золото")
+        self.assertIn("Найдено: 1", texts(found))
+        self.assertIn("Золото", " ".join(b["text"] for o in found.out for b in (o[2] or [])))
+        self.user = bob
+        c, m = self.cb("auc:1")
+        self.assertIn("Следующая от", texts(m))
+        c, m = self.cb("aucbid:1:min")
+        self.assertIn("лидирует", texts(m))
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT balance FROM users WHERE user_id=2").fetchone()[0]), 99000)
+        self.assertIn("Ставка принята", texts(self.msg("bid", "1 2k")))
+        c, m = self.cb("aucb")
+        self.assertIn("Мои ставки", texts(m))
+        c, m = self.cb("aucc:1")
+        self.assertIn("Отменить ставку", texts(m))
+        c, m = self.cb("auccok:1")
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT balance FROM users WHERE user_id=2").fetchone()[0]), 100000)
+        c, m = self.cb("aucbuy:1")
+        self.assertIn("Выкуп", texts(m))
+        c, m = self.cb("aucbuyok:1")
+        self.assertIn("Покупка завершена", texts(m))
+        self.assertEqual(self.db.read_sync(inv.amount_of, 2, "res_gold"), 4)
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT balance FROM users WHERE user_id=1").fetchone()[0]), 100000 + 19000)
+        self.user = FakeUser(1)
+        for data in ("aucm", "auch", "auchr", "aucbh:1", "auchelp", "admauc"):
+            c, m = self.cb(data)
+            self.assertFalse(c.alerts and c.alerts[0][1], data)
+        self.assertIn("не найден", texts(self.cb("auc:999")[1]) or str(self.cb("auc:999")[0].alerts))
+
+    def test_admin_cancels_auction_via_confirmation(self):
+        self._second()
+        inv = _m("game.inventory")
+        self.db.tx_sync(inv.add_item, 1, "res_gold", 5)
+        self.msg("aucnew", "Золото 2 1k 24")
+        c, m = self.cb("admauc")
+        self.assertIn("Активные аукционы", texts(m))
+        c, m = self.cb("admaucx:1")
+        token = self._confirm_token(m)
+        self.cb(token)
+        self.assertEqual(self.db.read_sync(inv.amount_of, 1, "res_gold"), 5)
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT status FROM auctions WHERE id=1").fetchone()[0]), "cancelled")
 
     def test_admin_only_for_admins(self):
         self.user = FakeUser(5)

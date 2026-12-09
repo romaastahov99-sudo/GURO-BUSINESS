@@ -14,6 +14,7 @@ from guro_bot_middlewares import EnsureUserMiddleware
 import guro_admin_perms as perms
 import guro_admin_service as service
 from guro_config import Settings, is_on_mounted_volume, load_settings
+import guro_game_auction as auction
 import guro_game_catalog as catalog
 from guro_db_package import Database
 from guro_db_backup import backup_file, rotate
@@ -69,7 +70,8 @@ async def backup_loop(settings: Settings) -> None:
 
 
 COMMANDS = [
-    ("me", "👤 Профиль"), ("mine", "⛏ Шахта"), ("sell", "📦 Продать руду"),
+    ("me", "👤 Профиль"), ("auction", "🔨 Аукцион"), ("pay", "💸 Перевести деньги"), ("send", "🎁 Передать предмет"),
+    ("transfers", "🧾 История переводов"), ("mine", "⛏ Шахта"), ("sell", "📦 Продать руду"),
     ("inventory", "🎒 Инвентарь"), ("business", "🏪 Бизнес"), ("city", "🏙 Города"),
     ("bank", "🏦 Банк"), ("daily", "🎁 Ежедневный бонус"), ("top", "🏆 Рейтинги"),
     ("world", "📊 Статистика мира"), ("menu", "🌐 Главное меню"), ("help", "❓ Помощь"),
@@ -82,6 +84,21 @@ async def setup_commands(bot: Bot) -> None:
         await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
     except Exception:
         log.warning("Не удалось зарегистрировать меню команд", exc_info=True)
+
+
+async def auction_loop(bot: Bot, db: Database) -> None:
+    """Каждые 20 секунд завершает лоты, у которых вышло время, и рассылает уведомления."""
+    while True:
+        await asyncio.sleep(20)
+        try:
+            notes = await db.tx(auction.settle_due)
+            for uid, text in notes:
+                try:
+                    await bot.send_message(uid, text)
+                except Exception:
+                    log.debug("Не удалось уведомить %s", uid, exc_info=True)
+        except Exception:
+            log.exception("Ошибка завершения аукционов")
 
 
 async def warn_if_ephemeral(bot: Bot, settings: Settings) -> None:
@@ -127,12 +144,14 @@ async def main() -> None:
 
     runner = await health_server(db, settings.port)
     task = asyncio.create_task(backup_loop(settings))
+    task2 = asyncio.create_task(auction_loop(bot, db))
     try:
         await setup_commands(bot)
         await warn_if_ephemeral(bot, settings)
         await dp.start_polling(bot)
     finally:
         task.cancel()
+        task2.cancel()
         await runner.cleanup()
         await bot.session.close()
         db.close()

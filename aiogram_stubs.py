@@ -47,9 +47,22 @@ def install() -> bool:
         def callback_query(self):
             return self._reg("callback")
 
+    class FakeBot:
+        sent = []
+
+        async def send_message(self, chat_id, text, **kw):
+            FakeBot.sent.append((chat_id, text))
+
+        async def send_document(self, *a, **kw):
+            FakeBot.sent.append(("doc", a))
+
     class Message:
-        def __init__(self, text="", user=None, photo=False):
+        _ids = iter(range(1, 10 ** 9))
+
+        def __init__(self, text="", user=None, photo=False, reply_to=None, chat_id=1, chat_type="private"):
             self.text, self.from_user, self.out = text, user, []
+            self.bot, self.reply_to_message, self.message_id = FakeBot(), reply_to, next(Message._ids)
+            self.chat = types.SimpleNamespace(id=chat_id, type=chat_type)
             self.photo = [types.SimpleNamespace(file_id="FID")] if photo else []
 
         async def answer_photo(self, photo, caption=None, reply_markup=None, **kw):
@@ -75,6 +88,7 @@ def install() -> bool:
     class CallbackQuery:
         def __init__(self, data, user, message):
             self.data, self.from_user, self.message, self.alerts = data, user, message, []
+            self.bot = FakeBot()
 
         async def answer(self, text=None, show_alert=False, **kw):
             self.alerts.append((text, show_alert))
@@ -130,6 +144,7 @@ def install() -> bool:
     mod("aiogram.client", )
     mod("aiogram.client.default", DefaultBotProperties=_Any)
     mod("aiogram.enums", ParseMode=types.SimpleNamespace(HTML="HTML"))
+    sys.modules["_stub_bot"] = types.SimpleNamespace(FakeBot=FakeBot)
     sys.modules["aiogram"].types = sys.modules["aiogram.types"]
     sys.modules["_stub_user"] = types.SimpleNamespace(User=User)
     return True

@@ -58,3 +58,18 @@ def gshort(n) -> str:
 def clip(text, limit: int = 24) -> str:
     text = str(text)
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def parse_amount(token):
+    """'1500', '1.5k', '2м', '3kk' -> int; None, если не число или не больше нуля."""
+    t = str(token).strip().lower().replace(" ", "").replace("_", "").replace(",", ".")
+    mult = 1
+    for suffix, m in (("kk", 10 ** 6), ("кк", 10 ** 6), ("k", 10 ** 3), ("к", 10 ** 3), ("m", 10 ** 6), ("м", 10 ** 6), ("b", 10 ** 9)):
+        if t.endswith(suffix):
+            mult, t = m, t[: -len(suffix)]
+            break
+    try:
+        value = int(round(float(t) * mult))
+    except ValueError:
+        return None
+    return value if value > 0 else None

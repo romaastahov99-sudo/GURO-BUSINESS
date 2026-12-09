@@ -14,6 +14,8 @@ from guro_db_migrations import LATEST, MIGRATIONS, get_version, migrate
 from guro_errors import GameError
 from guro_fmt import clip, esc, gshort, money, short
 import guro_game_antifraud as antifraud
+import guro_game_auction as auction
+import guro_game_transfers as transfers
 import guro_game_bank as bank
 import guro_game_businesses as businesses
 import guro_game_catalog as catalog
@@ -737,6 +739,325 @@ class TestAdmin(Base):
         self.assertTrue(self.db.tx_sync(adm.find_players, 99, "игрок"))
         with self.assertRaises(GameError):
             self.db.tx_sync(adm.find_players, 1, "игрок")
+
+
+class TestTransfers(Base):
+    def setUp(self):
+        super().setUp()
+        self.a, self.b = self.user(1, "A"), self.user(2, "B")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET level=5, balance=100000 WHERE user_id=1"))
+
+    def test_money_transfer_fee_and_ledger(self):
+        r = self.db.tx_sync(transfers.send_money, self.a, self.b, 1000)
+        self.assertEqual((r["amount"], r["fee"]), (1000, 10))
+        self.assertEqual((self.row(self.a)["balance"], self.row(self.b)["balance"]), (100000 - 1010, 2000))
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+        hist = self.db.read_sync(transfers.history, self.b)
+        self.assertEqual((hist[0]["from_id"], hist[0]["amount"]), (1, 1000))
+
+    def test_rules(self):
+        with self.assertRaises(GameError):
+            self.db.tx_sync(transfers.send_money, self.a, self.a, 10)           # самому себе
+        with self.assertRaises(GameError):
+            self.db.tx_sync(transfers.send_money, self.a, 999, 10)              # нет получателя
+        with self.assertRaises(GameError):
+            self.db.tx_sync(transfers.send_money, self.a, self.b, 0)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(transfers.send_money, self.b, self.a, 10)           # уровень 1
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET level=2 WHERE user_id=2"))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(transfers.send_money, self.b, self.a, 5000)         # нет денег
+        self.db.tx_sync(adm.punish, 99, self.b, "ban", 3600, "тест")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(transfers.send_money, self.a, self.b, 10)           # получатель заблокирован
+        self.assertEqual(self.row(self.a)["balance"], 100000)
+
+    def test_daily_limit(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=10000000 WHERE user_id=1"))
+        limit = transfers.daily_limit(5)
+        self.db.tx_sync(transfers.send_money, self.a, self.b, limit - 1000, None, 1000)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(transfers.send_money, self.a, self.b, 2000, None, 1001)
+        self.db.tx_sync(transfers.send_money, self.a, self.b, 2000, None, 1000 + 86401)   # через сутки лимит свободен
+
+    def test_idempotency_key(self):
+        self.assertIsNotNone(self.db.tx_sync(transfers.send_money, self.a, self.b, 500, "pay:1:77"))
+        self.assertIsNone(self.db.tx_sync(transfers.send_money, self.a, self.b, 500, "pay:1:77"))
+        self.assertEqual(self.row(self.b)["balance"], 1500)
+
+    def test_item_transfer(self):
+        self.db.tx_sync(inventory.add_item, self.a, "res_gold", 5)
+        r = self.db.tx_sync(transfers.send_item, self.a, self.b, "Золото", 3, "send:1:1")
+        self.assertEqual(r["amount"], 3)
+        self.assertEqual((self.db.read_sync(inventory.amount_of, self.a, "res_gold"), self.db.read_sync(inventory.amount_of, self.b, "res_gold")), (2, 3))
+        self.assertIsNone(self.db.tx_sync(transfers.send_item, self.a, self.b, "Золото", 3, "send:1:1"))   # повтор
+        with self.assertRaises(GameError):
+            self.db.tx_sync(transfers.send_item, self.a, self.b, "res_gold", 10)
+        self.db.tx_sync(adm.item_edit, 99, "res_gold", "tradable", "0")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(transfers.send_item, self.a, self.b, "res_gold", 1)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_flags_for_large_and_repeated(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=50000000, level=60 WHERE user_id=1"))
+        self.db.tx_sync(transfers.send_money, self.a, self.b, 1_000_000)
+        self.assertEqual(self.db.tx_sync(adm.flags_open, 99)[0]["rule"], "large_transfer")
+        for i in range(10):
+            self.db.tx_sync(transfers.send_money, self.a, self.b, 10)
+        rules = {f["rule"] for f in self.db.tx_sync(adm.flags_open, 99)}
+        self.assertIn("repeat_transfers", rules)
+
+    def test_race_transfers_never_overdraw(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=5000 WHERE user_id=1"))
+        ok, barrier = [], threading.Barrier(12)
+
+        def w(i):
+            barrier.wait()
+            try:
+                self.db.tx_sync(transfers.send_money, self.a, self.b, 1000, f"k{i}")
+                ok.append(1)
+            except GameError:
+                pass
+        ts = [threading.Thread(target=w, args=(i,)) for i in range(12)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(len(ok), 4)                                   # 4 × 1010 ≤ 5000 < 5 × 1010
+        self.assertEqual(self.row(self.a)["balance"], 5000 - 4 * 1010)
+        self.assertEqual(self.row(self.b)["balance"], 1000 + 4000)
+
+
+class TestAuction(Base):
+    T0 = 1_000_000
+
+    def setUp(self):
+        super().setUp()
+        self.s, self.b1, self.b2 = self.user(1, "Продавец"), self.user(2, "Покупатель1"), self.user(3, "Покупатель2")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=100000"))
+        self.db.tx_sync(inventory.add_item, self.s, "res_gold", 10)
+
+    def total_money(self):
+        users = self.db.read_sync(lambda c: c.execute("SELECT COALESCE(SUM(balance+bank),0) FROM users").fetchone()[0])
+        held = self.db.read_sync(lambda c: c.execute("SELECT COALESCE(SUM(amount),0) FROM bids WHERE status='active'").fetchone()[0])
+        return users + held
+
+    def lot(self, **kw):
+        args = dict(token="res_gold", qty=4, start=1000, hours=24, t=self.T0)
+        args.update(kw)
+        return self.db.tx_sync(lambda c: auction.create(c, self.s, **args))
+
+    def bal(self, u):
+        return self.row(u)["balance"]
+
+    def test_escrow_blocks_reuse(self):
+        aid = self.lot()
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.s, "res_gold"), 6)
+        self.db.tx_sync(inventory.sell_ores, self.s)                        # продаётся только остаток
+        with self.assertRaises(GameError):
+            self.db.tx_sync(transfers.send_item, self.s, self.b1, "res_gold", 1)
+        with self.assertRaises(GameError):
+            self.lot(qty=1)                                                 # больше нечего выставлять
+        self.assertEqual(self.db.read_sync(auction.get, aid)["qty"], 4)
+
+    def test_validation(self):
+        for kw in (dict(hours=5), dict(start=0), dict(qty=0), dict(token="нет"), dict(buyout=500), dict(reserve=500),
+                   dict(buyout=2000, reserve=3000)):
+            with self.assertRaises(GameError, msg=str(kw)):
+                self.lot(**kw)
+        self.db.tx_sync(adm.item_edit, 99, "res_gold", "tradable", "0")
+        with self.assertRaises(GameError):
+            self.lot()
+
+    def test_max_active_lots(self):
+        self.db.tx_sync(inventory.add_item, self.s, "res_gold", 20)
+        for _ in range(5):
+            self.lot(qty=1)
+        with self.assertRaises(GameError):
+            self.lot(qty=1)
+
+    def test_bidding_refunds_and_conservation(self):
+        total0 = self.total_money()
+        aid = self.lot()
+        notes = []
+        self.db.tx_sync(auction.bid, self.b1, aid, 1000, self.T0 + 10, notes)
+        self.assertEqual(self.bal(self.b1), 99000)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(auction.bid, self.b2, aid, 1000 + 49, self.T0 + 11)      # ниже шага (50)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(auction.bid, self.s, aid, 5000, self.T0 + 11)            # продавец
+        self.db.tx_sync(auction.bid, self.b2, aid, 1500, self.T0 + 20, notes)
+        self.assertEqual((self.bal(self.b1), self.bal(self.b2)), (100000, 98500))    # перебитому вернули
+        self.db.tx_sync(auction.bid, self.b2, aid, 2000, self.T0 + 30)               # повышение своей ставки
+        self.assertEqual(self.bal(self.b2), 98000)
+        self.assertEqual(self.total_money(), total0)
+        self.assertTrue(any(uid == self.b1 and "перебили" in text for uid, text in notes))
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_sale_pays_once_with_fee(self):
+        aid = self.lot()
+        self.db.tx_sync(auction.bid, self.b1, aid, 10000, self.T0 + 10)
+        end = self.T0 + 24 * 3600
+        self.assertEqual(self.db.tx_sync(auction.settle_due, end - 1), [])
+        notes = self.db.tx_sync(auction.settle_due, end)
+        self.assertEqual(len(notes), 2)
+        self.assertEqual(self.db.tx_sync(auction.settle_due, end + 5), [])            # повторно — ничего
+        a = self.db.read_sync(auction.get, aid)
+        self.assertEqual((a["status"], a["final_price"], a["fee"], a["winner_id"]), ("sold", 10000, 500, self.b1))
+        self.assertEqual((self.bal(self.s), self.bal(self.b1)), (100000 + 9500, 90000))
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.b1, "res_gold"), 4)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_antisnipe_extends(self):
+        aid = self.lot()
+        end = self.T0 + 24 * 3600
+        self.db.tx_sync(auction.bid, self.b1, aid, 1000, end - 60)
+        self.assertEqual(self.db.read_sync(auction.get, aid)["ends_at"], end - 60 + 120)
+        self.assertEqual(self.db.tx_sync(auction.settle_due, end + 1), [])            # ещё идёт
+        self.assertTrue(self.db.tx_sync(auction.settle_due, end + 61))
+
+    def test_late_bid_rejected_after_end(self):
+        aid = self.lot()
+        with self.assertRaises(GameError):
+            self.db.tx_sync(auction.bid, self.b1, aid, 1000, self.T0 + 24 * 3600)
+
+    def test_cancel_bid_rules(self):
+        aid = self.lot()
+        self.db.tx_sync(auction.bid, self.b1, aid, 1000, self.T0 + 10)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(auction.cancel_bid, self.b2, aid, self.T0 + 20)          # чужую нельзя
+        with self.assertRaises(GameError):
+            self.db.tx_sync(auction.cancel_bid, self.b1, aid, self.T0 + 24 * 3600 - 300)   # за 5 минут до конца
+        self.db.tx_sync(auction.cancel_bid, self.b1, aid, self.T0 + 20)
+        self.assertEqual(self.bal(self.b1), 100000)
+        a = self.db.read_sync(auction.get, aid)
+        self.assertIsNone(a["current_bidder"])
+        with self.assertRaises(GameError):
+            self.db.tx_sync(auction.cancel_bid, self.b1, aid, self.T0 + 21)          # повторный возврат невозможен
+        self.assertEqual(self.bal(self.b1), 100000)
+        self.db.tx_sync(auction.bid, self.b2, aid, 1000, self.T0 + 30)               # торги продолжаются
+        with self.assertRaises(GameError):                                           # перебитую ставку отменить нельзя
+            self.db.tx_sync(auction.cancel_bid, self.b1, aid, self.T0 + 40)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_withdraw_rules(self):
+        aid = self.lot()
+        with self.assertRaises(GameError):
+            self.db.tx_sync(auction.withdraw, self.b1, aid, "x", self.T0 + 1)         # не продавец
+        self.db.tx_sync(auction.withdraw, self.s, aid, "передумал", self.T0 + 1)      # без ставок — можно
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.s, "res_gold"), 10)
+        aid2 = self.lot()
+        self.db.tx_sync(auction.bid, self.b1, aid2, 1000, self.T0 + 10)
+        with self.assertRaises(GameError):                                            # ставка без резерва обязывает
+            self.db.tx_sync(auction.withdraw, self.s, aid2, "мало", self.T0 + 20)
+        aid3 = self.lot(qty=2, reserve=5000)
+        self.db.tx_sync(auction.bid, self.b2, aid3, 2000, self.T0 + 30)
+        notes = []
+        self.db.tx_sync(auction.withdraw, self.s, aid3, "мало", self.T0 + 40, notes)  # резерв не достигнут — можно
+        self.assertEqual(self.bal(self.b2), 100000)
+        self.assertTrue(any(u == self.b2 for u, _ in notes))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(auction.withdraw, self.s, aid3, "ещё раз", self.T0 + 41)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_reserve_not_met_returns_everything(self):
+        aid = self.lot(reserve=50000)
+        self.db.tx_sync(auction.bid, self.b1, aid, 20000, self.T0 + 10)
+        self.db.tx_sync(auction.settle_due, self.T0 + 24 * 3600)
+        a = self.db.read_sync(auction.get, aid)
+        self.assertEqual(a["status"], "unsold")
+        self.assertEqual((self.bal(self.b1), self.bal(self.s)), (100000, 100000))
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.s, "res_gold"), 10)
+        self.assertEqual(auction.reserve_state(a), "not_met")
+
+    def test_no_bids_returns_item(self):
+        aid = self.lot()
+        self.db.tx_sync(auction.settle_due, self.T0 + 24 * 3600)
+        self.assertEqual(self.db.read_sync(auction.get, aid)["status"], "unsold")
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.s, "res_gold"), 10)
+
+    def test_buyout(self):
+        aid = self.lot(buyout=8000)
+        self.db.tx_sync(auction.bid, self.b1, aid, 2000, self.T0 + 10)
+        notes = []
+        self.db.tx_sync(auction.bid, self.b2, aid, 9000, self.T0 + 20, notes)         # ставка ≥ выкупа = выкуп по цене выкупа
+        a = self.db.read_sync(auction.get, aid)
+        self.assertEqual((a["status"], a["final_price"], a["winner_id"]), ("sold", 8000, self.b2))
+        self.assertEqual((self.bal(self.b1), self.bal(self.b2), self.bal(self.s)), (100000, 92000, 100000 + 8000 - 400))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(auction.buyout, self.b1, aid, self.T0 + 30)               # уже продан
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_race_double_buyout_and_bids(self):
+        aid = self.lot(buyout=5000)
+        results, barrier = [], threading.Barrier(10)
+
+        def w(i):
+            barrier.wait()
+            try:
+                self.db.tx_sync(auction.buyout, self.b1 if i % 2 else self.b2, aid, self.T0 + 5)
+                results.append(1)
+            except GameError:
+                pass
+        ts = [threading.Thread(target=w, args=(i,)) for i in range(10)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(len(results), 1)
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.b1, "res_gold") + self.db.read_sync(inventory.amount_of, self.b2, "res_gold"), 4)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_race_many_bidders_one_leader(self):
+        total0 = self.total_money()
+        aid = self.lot()
+        barrier, ok = threading.Barrier(12), []
+
+        def w(i):
+            barrier.wait()
+            try:
+                self.db.tx_sync(auction.bid, self.b1 if i % 2 else self.b2, aid, 1000 + i * 100, self.T0 + 5)
+                ok.append(i)
+            except GameError:
+                pass
+        ts = [threading.Thread(target=w, args=(i,)) for i in range(12)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        a = self.db.read_sync(auction.get, aid)
+        active = self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM bids WHERE auction_id=? AND status='active'", (aid,)).fetchone()[0])
+        self.assertEqual(active, 1)
+        self.assertEqual(a["current_bid"], max(1000 + i * 100 for i in ok))
+        self.assertEqual(self.total_money(), total0)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_admin_cancel_refunds(self):
+        aid = self.lot()
+        self.db.tx_sync(auction.bid, self.b1, aid, 3000, self.T0 + 10)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.auction_cancel, 1, aid, "нарушение", None, self.T0 + 20)   # обычный игрок
+        notes = []
+        self.db.tx_sync(adm.auction_cancel, 99, aid, "подозрение на обход правил", notes, self.T0 + 20)
+        self.assertEqual(self.db.read_sync(auction.get, aid)["status"], "cancelled")
+        self.assertEqual((self.bal(self.b1), self.db.read_sync(inventory.amount_of, self.s, "res_gold")), (100000, 10))
+        self.assertEqual(len(notes), 2)
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT action FROM admin_log ORDER BY id DESC").fetchone()[0]), "auction_cancel")
+
+    def test_lists_and_history(self):
+        a1 = self.lot(qty=1, start=500)
+        a2 = self.lot(qty=1, start=900)
+        rows, total = self.db.read_sync(auction.active_page, "all", "price", 0, 8, None, self.T0 + 1)
+        self.assertEqual((total, [r["id"] for r in rows]), (2, [a2, a1]))
+        self.assertEqual(self.db.read_sync(auction.categories, self.T0 + 1), ["ore"])
+        self.assertEqual(self.db.read_sync(auction.active_page, "ore", "end", 0, 8, "золот", self.T0 + 1)[1], 2)
+        self.assertEqual(self.db.read_sync(auction.active_page, "gem", "end", 0, 8, None, self.T0 + 1)[1], 0)
+        self.db.tx_sync(auction.bid, self.b1, a1, 500, self.T0 + 2)
+        self.assertEqual([r["id"] for r in self.db.read_sync(auction.my_bids, self.b1)], [a1])
+        self.db.tx_sync(auction.settle_due, self.T0 + 24 * 3600)
+        self.assertEqual(len(self.db.read_sync(auction.history, self.s)), 2)
+        self.assertEqual(self.db.read_sync(auction.history, None)[0]["id"], a1)
+        self.assertEqual(len(self.db.read_sync(auction.bids_of, a1)), 1)
+
+    def test_suspicious_pair_flag(self):
+        self.db.tx_sync(inventory.add_item, self.s, "res_gold", 10)
+        for i in range(3):
+            aid = self.lot(qty=1, start=100)
+            self.db.tx_sync(auction.bid, self.b1, aid, 100, self.T0 + 10 + i)
+            self.db.tx_sync(auction.settle_due, self.T0 + 24 * 3600 + i * 10)
+            self.T0 += 100000
+        self.assertIn("auction_pair", {f["rule"] for f in self.db.tx_sync(adm.flags_open, 99)})
 
 
 class TestFmt(unittest.TestCase):

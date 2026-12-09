@@ -12,13 +12,13 @@ def main_kb(staff: bool = False):
         ("🏙 Города", "cities"), ("🏪 Бизнес", "business"),
         ("🏦 Банк", "bank"), ("🎒 Инвентарь", "inventory"),
         ("📦 Продать руду", "sell"), ("🎁 Ежедневный бонус", "daily"),
-        ("🏆 Топ игроков", "top"), ("📊 Статистика мира", "world"),
-        ("❓ Помощь", "help"),
+        ("🏆 Топ игроков", "top"), ("🔨 Аукцион", "auc"),
+        ("📊 Статистика мира", "world"), ("❓ Помощь", "help"),
     ]:
         kb.button(text=label, callback_data=data)
     if staff:
         kb.button(text="🛠 Администрация", callback_data="adm")
-    kb.adjust(2, 2, 2, 2, 2, 1, 1)
+    kb.adjust(2, 2, 2, 2, 2, 2, 1)
     return kb.as_markup()
 
 

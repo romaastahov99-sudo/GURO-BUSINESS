@@ -104,6 +104,15 @@ async def fail(event, text: str) -> None:
         await event.answer(f"⚠️ {esc(text)}")
 
 
+async def notify(bot, notes) -> None:
+    """Рассылка уведомлений (user_id, текст). Ошибки доставки не мешают игре."""
+    for uid, text in notes:
+        try:
+            await bot.send_message(uid, text)
+        except Exception:
+            log.debug("Не удалось отправить уведомление %s", uid, exc_info=True)
+
+
 def levelup_text(events) -> str:
     if not events:
         return ""

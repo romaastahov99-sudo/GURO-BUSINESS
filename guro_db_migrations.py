@@ -237,12 +237,67 @@ CREATE TRIGGER IF NOT EXISTS trg_setthist_ro_del BEFORE DELETE ON settings_histo
 CREATE TRIGGER IF NOT EXISTS trg_pen_no_del BEFORE DELETE ON penalties BEGIN SELECT RAISE(ABORT,'append_only'); END;
 """
 
+V6_TRADE = """
+CREATE TABLE IF NOT EXISTS transfers(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    idem_key TEXT UNIQUE,
+    from_id INTEGER NOT NULL,
+    to_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    item_id TEXT,
+    amount INTEGER NOT NULL CHECK(amount > 0),
+    fee INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_transfers_from ON transfers(from_id, id);
+CREATE INDEX IF NOT EXISTS idx_transfers_to ON transfers(to_id, id);
+
+CREATE TABLE IF NOT EXISTS auctions(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    seller_id INTEGER NOT NULL,
+    item_id TEXT NOT NULL,
+    qty INTEGER NOT NULL CHECK(qty > 0),
+    start_price INTEGER NOT NULL CHECK(start_price > 0),
+    min_step INTEGER NOT NULL CHECK(min_step > 0),
+    buyout_price INTEGER,
+    reserve_price INTEGER,
+    current_bid INTEGER,
+    current_bidder INTEGER,
+    bid_count INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    ends_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    ended_at INTEGER,
+    final_price INTEGER,
+    fee INTEGER NOT NULL DEFAULT 0,
+    winner_id INTEGER,
+    note TEXT NOT NULL DEFAULT '',
+    end_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_auctions_status ON auctions(status, ends_at);
+CREATE INDEX IF NOT EXISTS idx_auctions_seller ON auctions(seller_id, status);
+
+CREATE TABLE IF NOT EXISTS bids(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    auction_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    amount INTEGER NOT NULL CHECK(amount > 0),
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at INTEGER NOT NULL,
+    closed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_bids_auction ON bids(auction_id, id);
+CREATE INDEX IF NOT EXISTS idx_bids_user ON bids(user_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bids_one_active ON bids(auction_id) WHERE status = 'active';
+"""
+
 MIGRATIONS = [
     (1, "baseline_v0_3", V1_BASELINE),
     (2, "ledger_indexes_guards", V2_LEDGER_GUARDS),
     (3, "player_stats", V3_STATS),
     (4, "bank_deposits_loans", V4_BANK),
     (5, "admin_catalog_journal", V5_ADMIN),
+    (6, "transfers_auctions", V6_TRADE),
 ]
 LATEST = MIGRATIONS[-1][0]
 
