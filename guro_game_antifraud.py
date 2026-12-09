@@ -58,6 +58,13 @@ def integrity_check(conn):
         issues.append(f"Лот {r['id']}: ставка и состояние лота не совпадают")
     for r in conn.execute("SELECT b.id FROM bids b JOIN auctions a ON a.id=b.auction_id WHERE b.status='active' AND a.status<>'active'"):
         issues.append(f"Ставка {r['id']} осталась активной у завершённого лота")
+    for r in conn.execute("SELECT m.id, m.minted, m.limit_total, (SELECT COUNT(*) FROM cars c WHERE c.model_id=m.id) n FROM car_models m "
+                          "WHERE m.limit_total IS NOT NULL AND (m.minted>m.limit_total OR n<>m.minted)"):
+        issues.append(f"Серия {r['id']}: выпущено {r['minted']}, экземпляров {r['n']}, лимит {r['limit_total']}")
+    for r in conn.execute("SELECT c.id FROM cars c WHERE c.status='listed' AND NOT EXISTS (SELECT 1 FROM car_listings l WHERE l.car_id=c.id AND l.status='active')"):
+        issues.append(f"Автомобиль {r['id']} помечен как выставленный без объявления")
+    for r in conn.execute("SELECT c.id FROM cars c WHERE c.status='auction' AND NOT EXISTS (SELECT 1 FROM auctions a WHERE a.car_id=c.id AND a.status='active')"):
+        issues.append(f"Автомобиль {r['id']} в статусе аукциона без активного лота")
     for r in conn.execute("SELECT d.id FROM deposits d LEFT JOIN users u ON u.user_id=d.user_id WHERE u.user_id IS NULL"):
         issues.append(f"Вклад {r['id']} без владельца")
     return issues

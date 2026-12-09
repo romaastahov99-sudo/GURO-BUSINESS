@@ -3,6 +3,7 @@
 from guro_errors import GameError
 from guro_fmt import money
 import guro_game_antifraud as antifraud
+import guro_game_cars as cars
 import guro_game_catalog as catalog
 import guro_game_counters as counters
 import guro_game_inventory as inventory
@@ -11,9 +12,11 @@ from guro_game_economy import adjust, now, require_user
 
 SORTS = {"end": "a.ends_at ASC", "new": "a.id DESC", "price": "COALESCE(a.current_bid, a.start_price) DESC",
          "cheap": "COALESCE(a.current_bid, a.start_price) ASC"}
-_SELECT = ("SELECT a.*, c.name AS item_name, c.category AS category, c.rarity AS rarity, c.image AS image, "
-           "s.first_name AS seller_name, b.first_name AS bidder_name FROM auctions a JOIN items c ON c.id=a.item_id "
-           "LEFT JOIN users s ON s.user_id=a.seller_id LEFT JOIN users b ON b.user_id=a.current_bidder")
+_FROM = ("FROM auctions a LEFT JOIN items c ON c.id=a.item_id LEFT JOIN cars car ON car.id=a.car_id "
+         "LEFT JOIN car_models m ON m.id=car.model_id")
+_SELECT = ("SELECT a.*, COALESCE(c.name, m.name) AS item_name, COALESCE(c.category, 'car') AS category, COALESCE(c.rarity, m.rarity) AS rarity, "
+           "car.serial AS car_serial, m.limit_total AS car_limit, m.id AS model_id, s.first_name AS seller_name, b.first_name AS bidder_name "
+           + _FROM + " LEFT JOIN users s ON s.user_id=a.seller_id LEFT JOIN users b ON b.user_id=a.current_bidder")
 
 
 def get(conn, aid: int):
@@ -68,6 +71,57 @@ def create(conn, seller: int, token: str, qty: int, start: int, hours: int, buyo
     inventory.take_item(conn, seller, item["id"], qty, f"auction_escrow:{aid}")
     counters.bump(conn, seller, "auctions_created")
     return aid
+
+
+def create_car(conn, seller: int, car_id: int, start: int, hours: int, buyout=None, reserve=None, note="", t=None) -> int:
+    t = now() if t is None else int(t)
+    require_user(conn, seller)
+    if hours not in AUCTION_HOURS:
+        raise GameError("Длительность торгов: " + ", ".join(f"{h} ч" for h in AUCTION_HOURS))
+    if start <= 0:
+        raise GameError("Стартовая цена должна быть положительной.")
+    if buyout is not None and buyout <= start:
+        raise GameError("Цена выкупа должна быть выше стартовой.")
+    if reserve is not None and reserve < start:
+        raise GameError("Резервная цена не может быть ниже стартовой.")
+    if reserve is not None and buyout is not None and reserve > buyout:
+        raise GameError("Резервная цена не может быть выше цены выкупа.")
+    car = cars.get(conn, car_id)
+    if car is None or car["owner_id"] != seller:
+        raise GameError("Это не твой автомобиль.")
+    if car["status"] != "owned":
+        raise GameError("Автомобиль занят (выставлен на продажу/аукцион).")
+    if not car["tradable"]:
+        raise GameError("Этот автомобиль нельзя продавать.")
+    if conn.execute("SELECT COUNT(*) FROM auctions WHERE seller_id=? AND status='active'", (seller,)).fetchone()[0] >= AUCTION_MAX_ACTIVE:
+        raise GameError(f"Одновременно можно держать не больше {AUCTION_MAX_ACTIVE} лотов.")
+    if conn.execute("UPDATE cars SET status='auction' WHERE id=? AND owner_id=? AND status='owned'", (car_id, seller)).rowcount != 1:
+        raise GameError("Автомобиль уже занят.")
+    aid = conn.execute(
+        "INSERT INTO auctions(seller_id,item_id,qty,start_price,min_step,buyout_price,reserve_price,created_at,ends_at,note,kind,car_id) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,'car',?)",
+        (seller, f"car:{car['model_id']}", 1, start, max(1, start // 20), buyout, reserve, t, t + hours * 3600, note[:200], car_id),
+    ).lastrowid
+    counters.bump(conn, seller, "auctions_created")
+    return aid
+
+
+def _return_asset(conn, a) -> None:
+    if a["kind"] == "car":
+        conn.execute("UPDATE cars SET status='owned' WHERE id=? AND status='auction'", (a["car_id"],))
+    else:
+        inventory.add_item(conn, a["seller_id"], a["item_id"], a["qty"], f"auction_return:{a['id']}")
+
+
+def _deliver_asset(conn, a, winner: int, price: int) -> None:
+    if a["kind"] == "car":
+        cur = conn.execute("UPDATE cars SET owner_id=?, status='owned', acquired_at=? WHERE id=? AND owner_id=? AND status='auction'",
+                           (winner, now(), a["car_id"], a["seller_id"]))
+        if cur.rowcount != 1:
+            raise GameError("Состояние автомобиля нарушено, операция отменена.")
+        cars._log(conn, a["car_id"], a["seller_id"], winner, "auction", price, f"лот #{a['id']}")
+    else:
+        inventory.add_item(conn, winner, a["item_id"], a["qty"], f"auction_win:{a['id']}")
 
 
 def _refund_top(conn, a, status: str, t: int, reason: str) -> None:
@@ -137,7 +191,7 @@ def withdraw(conn, seller: int, aid: int, reason: str = "—", t=None, notes=Non
         raise GameError("Лот уже завершён.")
     bidder = a["current_bidder"]
     _refund_top(conn, a, "refunded", t, reason)
-    inventory.add_item(conn, a["seller_id"], a["item_id"], a["qty"], f"auction_return:{aid}")
+    _return_asset(conn, a)
     who = "администрацией" if forced_by else "продавцом"
     if bidder is not None:
         notes.append((bidder, f"❌ Лот #{aid} ({a['item_name']}) снят {who}. Причина: {reason}. Ставка {money(a['current_bid'])} возвращена."))
@@ -180,7 +234,7 @@ def _finish(conn, a, t: int, notes) -> None:
             return
         conn.execute("UPDATE bids SET status='won', closed_at=? WHERE auction_id=? AND status='active'", (t, aid))
         adjust(conn, a["seller_id"], "balance", price - fee, f"auction_sale:{aid}")
-        inventory.add_item(conn, a["current_bidder"], a["item_id"], a["qty"], f"auction_win:{aid}")
+        _deliver_asset(conn, a, a["current_bidder"], price)
         counters.bump(conn, a["seller_id"], "auctions_sold")
         counters.bump(conn, a["seller_id"], "auction_volume", price)
         counters.bump(conn, a["current_bidder"], "auctions_won")
@@ -200,7 +254,7 @@ def _finish(conn, a, t: int, notes) -> None:
         return
     bidder = a["current_bidder"]
     _refund_top(conn, a, "refunded", t, "")
-    inventory.add_item(conn, a["seller_id"], a["item_id"], a["qty"], f"auction_return:{aid}")
+    _return_asset(conn, a)
     notes.append((a["seller_id"], f"ℹ️ Лот #{aid} ({a['item_name']}) завершён без продажи. Предмет возвращён."))
     if bidder is not None:
         notes.append((bidder, f"ℹ️ Лот #{aid}: резервная цена не достигнута. Ваша ставка {money(a['current_bid'])} возвращена."))
@@ -220,13 +274,13 @@ def active_page(conn, category: str = "all", sort: str = "end", page: int = 0, s
     t = now() if t is None else int(t)
     where, args = ["a.status='active'", "a.ends_at>?"], [t]
     if category and category != "all":
-        where.append("c.category=?")
+        where.append("COALESCE(c.category, 'car')=?")
         args.append(category)
     if q:
-        where.append("(ulower(c.name) LIKE ? OR ulower(c.id) LIKE ?)")
+        where.append("(ulower(COALESCE(c.name, m.name)) LIKE ? OR ulower(a.item_id) LIKE ?)")
         args += [f"%{q.strip().lower()}%"] * 2
     cond = " AND ".join(where)
-    total = conn.execute(f"SELECT COUNT(*) FROM auctions a JOIN items c ON c.id=a.item_id WHERE {cond}", args).fetchone()[0]
+    total = conn.execute(f"SELECT COUNT(*) {_FROM} WHERE {cond}", args).fetchone()[0]
     rows = conn.execute(f"{_SELECT} WHERE {cond} ORDER BY {SORTS.get(sort, SORTS['end'])} LIMIT ? OFFSET ?",
                         [*args, size, max(0, page) * size]).fetchall()
     return rows, total
@@ -235,7 +289,7 @@ def active_page(conn, category: str = "all", sort: str = "end", page: int = 0, s
 def categories(conn, t=None):
     t = now() if t is None else int(t)
     return [r[0] for r in conn.execute(
-        "SELECT DISTINCT c.category FROM auctions a JOIN items c ON c.id=a.item_id WHERE a.status='active' AND a.ends_at>? ORDER BY 1", (t,))]
+        f"SELECT DISTINCT COALESCE(c.category, 'car') {_FROM} WHERE a.status='active' AND a.ends_at>? ORDER BY 1", (t,))]
 
 
 def my_lots(conn, uid: int, limit: int = 10):

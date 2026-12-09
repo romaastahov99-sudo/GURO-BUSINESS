@@ -68,10 +68,10 @@ ROLES = ("owner", "chief", "admin", "moderator")
 ROLE_TITLES = {"owner": "Владелец", "chief": "Главный администратор", "admin": "Администратор", "moderator": "Модератор"}
 PERMS = {
     "owner": {"*"},
-    "chief": {"auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
+    "chief": {"car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
               "penalty.ban", "penalty.freeze", "catalog.edit", "settings.edit", "snapshot", "reset", "flags",
               "stats", "integrity", "backup", "adminlog", "errors"},
-    "admin": {"auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
+    "admin": {"car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
               "penalty.freeze", "snapshot", "flags", "stats", "integrity", "adminlog", "errors"},
     "moderator": {"player.view", "history.view", "penalty.warn", "penalty.ban", "penalty.freeze", "flags", "stats"},
 }
@@ -98,3 +98,36 @@ AUCTION_SNIPE_WINDOW = 120         # ставка за столько секун
 AUCTION_SNIPE_EXTEND = 120
 AUCTION_BID_CANCEL_LOCK = 600      # за 10 минут до конца свою ставку отменить нельзя
 AUCTION_PAIR_FLAG = 3              # столько продаж одной пары продавец-покупатель за 7 дней — на проверку
+
+# --- Автомобили (этап 5) ---
+CAR_FEE_PCT = 3                    # комиссия рынка автомобилей с продавца
+CAR_MAX_LISTINGS = 5
+# id, название, класс, редкость, цена салона (0 — в салоне не продаётся), рыночная стоимость, скорость (игровая), лимит серии (None = без лимита), описание
+CAR_MODELS = [
+    ("lada_granta", "Lada Granta", "Эконом", "common", 120_000, 110_000, 170, None, "Надёжный старт для любого предпринимателя."),
+    ("lada_vesta", "Lada Vesta", "Эконом", "common", 190_000, 175_000, 185, None, "Современный городской седан."),
+    ("kia_rio", "Kia Rio", "Эконом", "common", 250_000, 230_000, 190, None, "Практичный и экономичный."),
+    ("hyundai_solaris", "Hyundai Solaris", "Эконом", "common", 260_000, 240_000, 190, None, "Самый массовый седан сервера."),
+    ("vw_polo", "Volkswagen Polo", "Эконом", "common", 280_000, 260_000, 195, None, "Немецкая надёжность в компакте."),
+    ("bmw_3", "BMW 3 Series", "Средний", "uncommon", 1_200_000, 1_100_000, 240, None, "Спортивный бизнес-седан."),
+    ("mb_c", "Mercedes-Benz C-Class", "Средний", "uncommon", 1_400_000, 1_300_000, 235, None, "Статус и комфорт."),
+    ("audi_a4", "Audi A4", "Средний", "uncommon", 1_300_000, 1_200_000, 238, None, "Полный привод и сдержанный стиль."),
+    ("toyota_camry", "Toyota Camry", "Средний", "uncommon", 1_100_000, 1_050_000, 225, None, "Выбор уверенных управленцев."),
+    ("bmw_m5", "BMW M5", "Спорт", "rare", 6_000_000, 5_600_000, 305, None, "Седан с характером суперкара."),
+    ("amg_e63", "Mercedes-AMG E63", "Спорт", "rare", 6_500_000, 6_100_000, 300, None, "Мощь в строгом костюме."),
+    ("porsche_911", "Porsche 911", "Спорт", "rare", 9_000_000, 8_400_000, 320, None, "Икона спортивных купе."),
+    ("nissan_gtr", "Nissan GT-R", "Спорт", "rare", 8_000_000, 7_500_000, 315, None, "Легенда с прозвищем Godzilla."),
+    ("lambo_huracan", "Lamborghini Huracán", "Суперкар", "epic", 40_000_000, 38_000_000, 325, None, "Эмоции на четырёх колёсах."),
+    ("ferrari_f8", "Ferrari F8", "Суперкар", "epic", 45_000_000, 42_000_000, 340, None, "Красный символ скорости."),
+    ("mclaren_720s", "McLaren 720S", "Суперкар", "epic", 42_000_000, 40_000_000, 341, None, "Технологичный суперкар."),
+    ("bugatti_chiron", "Bugatti Chiron", "Гиперкар", "legendary", 300_000_000, 280_000_000, 420, None, "Вершина автомобильной инженерии."),
+    ("mclaren_p1", "McLaren P1", "Гиперкар", "legendary", 280_000_000, 260_000_000, 350, None, "Гибридный гиперкар."),
+    ("laferrari", "Ferrari LaFerrari", "Гиперкар", "legendary", 290_000_000, 270_000_000, 352, None, "Флагман Ferrari."),
+    ("porsche_918", "Porsche 918 Spyder", "Гиперкар", "legendary", 260_000_000, 245_000_000, 345, None, "Гибридный родстер."),
+    ("guro_phantom_x", "GURO Phantom X", "Эксклюзив", "mythic", 0, 800_000_000, 450, 5, "Эксклюзивный GURO. Всего 5 экземпляров на сервере."),
+    ("guro_royal_gt", "GURO Royal GT", "Эксклюзив", "mythic", 0, 500_000_000, 430, 10, "Королевский гран-туризмо. Всего 10 экземпляров."),
+    ("guro_emperor", "GURO Emperor", "Секретный", "secret", 0, 2_000_000_000, 480, 3, "Секретная модель. Всего 3 экземпляра."),
+    ("guro_one", "GURO One", "Секретный", "secret", 0, 10_000_000_000, 520, 1, "Единственный автомобиль на весь сервер."),
+]
+CAR_RARITY_COLORS = {"common": (148, 163, 184), "uncommon": (74, 222, 128), "rare": (96, 165, 250), "epic": (192, 132, 252),
+                     "legendary": (251, 191, 36), "mythic": (244, 114, 182), "secret": (248, 113, 113)}

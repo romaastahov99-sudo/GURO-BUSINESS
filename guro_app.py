@@ -15,6 +15,7 @@ import guro_admin_perms as perms
 import guro_admin_service as service
 from guro_config import Settings, is_on_mounted_volume, load_settings
 import guro_game_auction as auction
+import guro_game_cars as cars
 import guro_game_catalog as catalog
 from guro_db_package import Database
 from guro_db_backup import backup_file, rotate
@@ -71,7 +72,7 @@ async def backup_loop(settings: Settings) -> None:
 
 COMMANDS = [
     ("me", "👤 Профиль"), ("auction", "🔨 Аукцион"), ("pay", "💸 Перевести деньги"), ("send", "🎁 Передать предмет"),
-    ("transfers", "🧾 История переводов"), ("mine", "⛏ Шахта"), ("sell", "📦 Продать руду"),
+    ("transfers", "🧾 История переводов"), ("cars", "🚗 Автомобили"), ("mine", "⛏ Шахта"), ("sell", "📦 Продать руду"),
     ("inventory", "🎒 Инвентарь"), ("business", "🏪 Бизнес"), ("city", "🏙 Города"),
     ("bank", "🏦 Банк"), ("daily", "🎁 Ежедневный бонус"), ("top", "🏆 Рейтинги"),
     ("world", "📊 Статистика мира"), ("menu", "🌐 Главное меню"), ("help", "❓ Помощь"),
@@ -129,6 +130,7 @@ async def main() -> None:
     db.open()
     perms.configure(settings.admin_ids)
     db.tx_sync(catalog.seed)
+    db.tx_sync(cars.seed)
     count = db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM users").fetchone()[0])
     log.info("GURO BUSINESS %s · схема БД v%s · игроков в базе: %s · файл: %s",
              __version__, version, count, settings.db_path)

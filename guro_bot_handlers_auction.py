@@ -5,6 +5,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+import guro_bot_media as media
 from guro_bot_common import alert, fail, notify, render, reply
 from guro_bot_keyboards import confirm_kb
 from guro_errors import GameError
@@ -140,6 +141,8 @@ def _lot_text(a, uid, bids=None) -> str:
         f"📈 Следующая от: <b>{gshort(auction.min_next(a))}</b>",
         f"👥 Ставок сделано: {a['bid_count']}",
     ]
+    if a["kind"] == "car":
+        lines.insert(2, f"🚗 Экземпляр #{a['car_id']}" + (f" · серия {a['car_serial']}/{a['car_limit']}" if a["car_limit"] else "") + " · /car " + str(a["car_id"]))
     if a["buyout_price"]:
         lines.append(f"🛒 Выкуп: <b>{gshort(a['buyout_price'])}</b>")
     state = auction.reserve_state(a)
@@ -189,7 +192,8 @@ async def _show_lot(event, db, aid, prefix=""):
     if a is None:
         await fail(event, "Лот не найден.")
         return
-    await reply(event, prefix + _lot_text(a, event.from_user.id), _lot_kb(a, event.from_user.id), image=IMG)
+    key = f"car_{a['model_id']}" if a["kind"] == "car" and media.has(f"car_{a['model_id']}") else IMG
+    await reply(event, prefix + _lot_text(a, event.from_user.id), _lot_kb(a, event.from_user.id), image=key)
 
 
 @router.callback_query(F.data.startswith("auc:"))

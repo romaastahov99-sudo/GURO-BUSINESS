@@ -291,6 +291,71 @@ CREATE INDEX IF NOT EXISTS idx_bids_user ON bids(user_id, status);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_bids_one_active ON bids(auction_id) WHERE status = 'active';
 """
 
+V7_CARS = """
+CREATE TABLE IF NOT EXISTS car_models(
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    class TEXT NOT NULL,
+    rarity TEXT NOT NULL,
+    price INTEGER NOT NULL DEFAULT 0 CHECK(price >= 0),
+    market_value INTEGER NOT NULL DEFAULT 0 CHECK(market_value >= 0),
+    speed INTEGER NOT NULL DEFAULT 0,
+    description TEXT NOT NULL DEFAULT '',
+    image TEXT,
+    limit_total INTEGER,
+    minted INTEGER NOT NULL DEFAULT 0,
+    purchasable INTEGER NOT NULL DEFAULT 1,
+    tradable INTEGER NOT NULL DEFAULT 1,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    release_year INTEGER NOT NULL DEFAULT 2026,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    CHECK(limit_total IS NULL OR minted <= limit_total)
+);
+CREATE TABLE IF NOT EXISTS cars(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    model_id TEXT NOT NULL,
+    serial INTEGER NOT NULL,
+    owner_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'owned',
+    source TEXT NOT NULL DEFAULT '',
+    acquired_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(model_id, serial)
+);
+CREATE INDEX IF NOT EXISTS idx_cars_owner ON cars(owner_id, status);
+CREATE TABLE IF NOT EXISTS car_history(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    car_id INTEGER NOT NULL,
+    from_id INTEGER,
+    to_id INTEGER,
+    kind TEXT NOT NULL,
+    price INTEGER NOT NULL DEFAULT 0,
+    note TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_carhist_car ON car_history(car_id, id);
+CREATE TABLE IF NOT EXISTS car_listings(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    car_id INTEGER NOT NULL,
+    seller_id INTEGER NOT NULL,
+    price INTEGER NOT NULL CHECK(price > 0),
+    status TEXT NOT NULL DEFAULT 'active',
+    buyer_id INTEGER,
+    fee INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    closed_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_listing_one_active ON car_listings(car_id) WHERE status = 'active';
+CREATE INDEX IF NOT EXISTS idx_listings_status ON car_listings(status, id);
+ALTER TABLE auctions ADD COLUMN kind TEXT NOT NULL DEFAULT 'item';
+ALTER TABLE auctions ADD COLUMN car_id INTEGER;
+CREATE TRIGGER IF NOT EXISTS trg_carhist_ro_upd BEFORE UPDATE ON car_history BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_carhist_ro_del BEFORE DELETE ON car_history BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_cars_no_del BEFORE DELETE ON cars BEGIN SELECT RAISE(ABORT,'cars_are_never_deleted'); END;
+CREATE TRIGGER IF NOT EXISTS trg_models_minted_never_down BEFORE UPDATE OF minted ON car_models
+WHEN NEW.minted < OLD.minted BEGIN SELECT RAISE(ABORT,'minted_never_decreases'); END;
+"""
+
 MIGRATIONS = [
     (1, "baseline_v0_3", V1_BASELINE),
     (2, "ledger_indexes_guards", V2_LEDGER_GUARDS),
@@ -298,6 +363,7 @@ MIGRATIONS = [
     (4, "bank_deposits_loans", V4_BANK),
     (5, "admin_catalog_journal", V5_ADMIN),
     (6, "transfers_auctions", V6_TRADE),
+    (7, "cars", V7_CARS),
 ]
 LATEST = MIGRATIONS[-1][0]
 

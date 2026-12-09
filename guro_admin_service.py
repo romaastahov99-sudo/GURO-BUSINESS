@@ -5,6 +5,7 @@ from guro_errors import GameError
 from guro_fmt import money
 import guro_game_antifraud as antifraud
 import guro_game_auction as auction
+import guro_game_cars as cars
 import guro_game_catalog as catalog
 import guro_game_inventory as inventory
 import guro_game_levels as levels
@@ -262,6 +263,68 @@ def auction_cancel(conn, admin_id, aid, reason="—", notes=None, t=None):
 def auctions_active(conn, admin_id, limit=10):
     perms.require(conn, admin_id, "auction.edit")
     return auction.active_page(conn, "all", "end", 0, limit)[0]
+
+
+# ---------- автомобили ----------
+def car_give(conn, admin_id, target, token, reason="—"):
+    role = perms.require(conn, admin_id, "car.edit")
+    m = cars.find_model(conn, token)
+    if m is None:
+        raise GameError("Модель не найдена. Список: /carmodels")
+    car_id = cars.mint(conn, m["id"], target, f"Админ {admin_id}: {reason}")
+    log(conn, admin_id, role, "car_give", target, f"car:{car_id}", None, m["id"], reason)
+    return cars.get(conn, car_id)
+
+
+def car_take(conn, admin_id, car_id, to_id=None, reason="—"):
+    """Изъять автомобиль у владельца (в резерв администрации = владелец to_id или сам админ). Экземпляр не удаляется."""
+    role = perms.require(conn, admin_id, "car.edit")
+    car = cars.get(conn, car_id)
+    if car is None:
+        raise GameError("Автомобиль не найден.")
+    if car["status"] != "owned":
+        raise GameError("Автомобиль занят (объявление/аукцион). Сначала снимите лот.")
+    dest = to_id or admin_id
+    conn.execute("UPDATE cars SET owner_id=?, acquired_at=? WHERE id=?", (dest, now(), car_id))
+    cars._log(conn, car_id, car["owner_id"], dest, "admin", 0, reason)
+    log(conn, admin_id, role, "car_take", car["owner_id"], f"car:{car_id}", car["owner_id"], dest, reason)
+    return cars.get(conn, car_id)
+
+
+def car_model_create(conn, admin_id, model_id, name, cls, rarity, price, value, speed, limit):
+    role = perms.require(conn, admin_id, "car.edit")
+    cars.create_model(conn, model_id, name, cls, rarity, price, value, speed, limit)
+    log(conn, admin_id, role, "car_model_create", None, model_id, None, f"{name} лимит={limit}")
+
+
+def car_model_edit(conn, admin_id, model_id, field, raw):
+    role = perms.require(conn, admin_id, "car.edit")
+    m = cars.model(conn, model_id)
+    if m is None:
+        raise GameError("Модель не найдена.")
+    ints = ("price", "market_value", "speed", "purchasable", "tradable", "enabled")
+    if field == "limit_total":
+        value = int(raw)
+        if value < m["minted"]:
+            raise GameError(f"Лимит не может быть меньше уже выпущенного ({m['minted']}).")
+    elif field in ints:
+        value = int(raw)
+        if value < 0:
+            raise GameError("Значение не может быть отрицательным.")
+    elif field in ("name", "description", "class"):
+        value = raw
+    else:
+        raise GameError("Поле: price, market_value, speed, purchasable, tradable, enabled, limit_total, name, description, class")
+    conn.execute(f"UPDATE car_models SET {field}=? WHERE id=?", (value, model_id))
+    log(conn, admin_id, role, "car_model_edit", None, f"{model_id}.{field}", m[field], value)
+
+
+def car_info(conn, admin_id, car_id):
+    perms.require(conn, admin_id, "car.edit")
+    car = cars.get(conn, car_id)
+    if car is None:
+        raise GameError("Автомобиль не найден.")
+    return car, cars.history(conn, car_id, 10)
 
 
 # ---------- роли ----------

@@ -16,6 +16,7 @@ from guro_bot_common import alert, fail, notify, reply
 from guro_db_backup import backup_file
 from guro_errors import GameError
 from guro_fmt import SEP, clip, esc, fmt_wait, gshort, money
+import guro_game_cars as car_svc
 import guro_game_catalog as catalog
 import guro_game_economy as economy
 import guro_game_penalties as penalties
@@ -138,6 +139,7 @@ ADMIN_HELP = (
     "/warn ID причина · /ban ID срок причина (30m, 2h, 7d, perm) · /unban ID · /freeze ID срок причина\n"
     "/snapshot ID [причина] · /snapshots ID · /restore ID НОМЕР_СНИМКА · /resetplayer ID\n"
     "/setting ключ значение [причина] · /roles · /setrole ID роль · /delrole ID\n"
+    "/givecar ID МОДЕЛЬ · /takecar НОМЕР_АВТО [ID_кому] · /car НОМЕР · /carmodels · /newcar id|Название|класс|редкость|цена|рыночная|скорость|лимит · /carset модель поле значение\n"
     "/backup — прислать копию базы"
 )
 
@@ -853,3 +855,70 @@ async def cmd_delrole(m: Message, db):
         return
     if await _run(m, db, lambda conn, a, t: service.role_del(conn, a, t) or True, m.from_user.id, target):
         await m.answer("Роль снята.")
+
+
+# ---------- автомобили (админ) ----------
+@router.message(Command("givecar"))
+async def cmd_givecar(m: Message, db):
+    p = _args(m)
+    target = _int(p[0]) if p else None
+    if target is None or len(p) < 2:
+        await m.answer("Формат: /givecar ID МОДЕЛЬ [причина]. Список моделей: /carmodels")
+        return
+    car = await _run(m, db, service.car_give, m.from_user.id, target, p[1], _reason(p, 2))
+    if car:
+        await m.answer(f"🚗 Выдан «{esc(car['model_name'])}» #{car['id']} (серия {car['serial']}"
+                       + (f"/{car['limit_total']}" if car["limit_total"] else "") + f") игроку {target}.")
+        await notify(m.bot, [(target, f"🎁 Вам выдан автомобиль «{car['model_name']}» #{car['id']}!")])
+
+
+@router.message(Command("takecar"))
+async def cmd_takecar(m: Message, db):
+    p = _args(m)
+    car_id = _int(p[0]) if p else None
+    if car_id is None:
+        await m.answer("Формат: /takecar НОМЕР_АВТО [ID_кому] [причина] — экземпляр не удаляется, а передаётся")
+        return
+    to = _int(p[1]) if len(p) > 1 else None
+    car = await _run(m, db, service.car_take, m.from_user.id, car_id, to, _reason(p, 2 if to else 1))
+    if car:
+        await m.answer(f"Автомобиль #{car['id']} теперь у игрока {car['owner_id']}.")
+
+
+@router.message(Command("carmodels"))
+async def cmd_carmodels(m: Message, db):
+    if not await _guard(m, db, "car.edit"):
+        return
+    rows = await db.read(lambda c: c.execute("SELECT * FROM car_models ORDER BY market_value").fetchall())
+    await m.answer("🚗 <b>Модели</b>\n" + "\n".join(
+        f"<code>{esc(r['id'])}</code> {esc(r['name'])} · {esc(r['rarity'])} · "
+        f"{'∞' if r['limit_total'] is None else str(r['minted']) + '/' + str(r['limit_total'])}{'' if r['enabled'] else ' ⛔'}" for r in rows))
+
+
+@router.message(Command("newcar"))
+async def cmd_newcar(m: Message, db):
+    parts = [x.strip() for x in (m.text or "").partition(" ")[2].split("|")]
+    nums = [_int(parts[i]) for i in (4, 5, 6)] if len(parts) >= 7 else []
+    if len(parts) < 7 or None in nums:
+        await m.answer("Формат: /newcar id|Название|класс|редкость|цена_салона|рыночная|скорость|лимит(0=без лимита)")
+        return
+    limit = _int(parts[7]) if len(parts) > 7 and _int(parts[7]) else None
+    ok = await _run(m, db, lambda conn, a, *x: service.car_model_create(conn, a, *x) or True, m.from_user.id,
+                    parts[0], parts[1], parts[2], parts[3], nums[0], nums[1], nums[2], limit)
+    if ok:
+        await m.answer("Модель создана.")
+
+
+@router.message(Command("carset"))
+async def cmd_carset(m: Message, db):
+    p = _args(m)
+    if len(p) < 3:
+        await m.answer("Формат: /carset модель поле значение (limit_total можно только увеличивать выше уже выпущенного)")
+        return
+    try:
+        ok = await _run(m, db, lambda conn, a, i, f, v: service.car_model_edit(conn, a, i, f, v) or True, m.from_user.id, p[0], p[1], " ".join(p[2:]))
+    except ValueError:
+        await m.answer("Некорректное значение.")
+        return
+    if ok:
+        await m.answer("Сохранено.")
