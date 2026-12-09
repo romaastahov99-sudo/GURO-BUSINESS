@@ -15,6 +15,7 @@ from guro_errors import GameError
 from guro_fmt import clip, esc, gshort, money, short
 import guro_game_antifraud as antifraud
 import guro_game_auction as auction
+import guro_game_cars as cars
 import guro_game_transfers as transfers
 import guro_game_bank as bank
 import guro_game_businesses as businesses
@@ -50,6 +51,7 @@ class Base(unittest.TestCase):
         self.db = Database(self.path)
         self.db.open()
         perms.configure({99})
+        self.db.tx_sync(cars.seed)
 
     def tearDown(self):
         self.db.close()
@@ -1058,6 +1060,204 @@ class TestAuction(Base):
             self.db.tx_sync(auction.settle_due, self.T0 + 24 * 3600 + i * 10)
             self.T0 += 100000
         self.assertIn("auction_pair", {f["rule"] for f in self.db.tx_sync(adm.flags_open, 99)})
+
+
+class TestCars(Base):
+    T0 = 5_000_000
+
+    def setUp(self):
+        super().setUp()
+        self.a, self.b, self.c = self.user(1, "A"), self.user(2, "B"), self.user(3, "C")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=2000000000, level=10"))
+
+    def bal(self, u):
+        return self.row(u)["balance"]
+
+    def test_seed_is_idempotent_and_catalog_complete(self):
+        n = self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM car_models").fetchone()[0])
+        self.db.tx_sync(cars.seed)
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM car_models").fetchone()[0]), n)
+        self.assertGreaterEqual(n, 20)
+        rars = {r[0] for r in self.db.read_sync(lambda c: c.execute("SELECT DISTINCT rarity FROM car_models").fetchall())}
+        self.assertTrue({"common", "uncommon", "rare", "epic", "legendary", "mythic", "secret"} <= rars)
+        one = self.db.read_sync(cars.model, "guro_one")
+        self.assertEqual((one["limit_total"], one["purchasable"]), (1, 0))
+
+    def test_buy_from_salon(self):
+        before = self.bal(self.a)
+        car_id = self.db.tx_sync(cars.buy_new, self.a, "lada_granta")
+        self.assertEqual(self.bal(self.a), before - 120_000)
+        car = self.db.read_sync(cars.get, car_id)
+        self.assertEqual((car["owner_id"], car["serial"], car["status"], car["source"]), (self.a, 1, "owned", "Автосалон"))
+        self.assertEqual(self.db.tx_sync(cars.buy_new, self.a, "lada_granta") and self.db.read_sync(cars.get, 2)["serial"], 2)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.buy_new, self.a, "guro_one")             # в салоне не продаётся
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.buy_new, self.a, "нет")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=100 WHERE user_id=?", (self.b,)))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.buy_new, self.b, "kia_rio")
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT minted FROM car_models WHERE id='kia_rio'").fetchone()[0]), 0)
+
+    def test_limited_series_never_exceeds_limit(self):
+        ids = [self.db.tx_sync(cars.mint, "guro_phantom_x", self.a, "событие") for _ in range(5)]
+        self.assertEqual(sorted(self.db.read_sync(lambda c: [r[0] for r in c.execute("SELECT serial FROM cars WHERE model_id='guro_phantom_x'")])), [1, 2, 3, 4, 5])
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.mint, "guro_phantom_x", self.b, "событие")        # шестой невозможен
+        self.db.tx_sync(cars.transfer, self.a, self.b, ids[0])                     # передача не создаёт копий
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.mint, "guro_phantom_x", self.b, "повторный запуск события")
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.db.tx_sync(lambda c: c.execute("UPDATE car_models SET minted=0 WHERE id='guro_phantom_x'"))   # счётчик не уменьшить
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.db.tx_sync(lambda c: c.execute("DELETE FROM cars WHERE id=?", (ids[1],)))                    # экземпляры не удаляются
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_unique_car_single_copy_and_race_last_copy(self):
+        results, barrier = [], threading.Barrier(10)
+
+        def w(i):
+            barrier.wait()
+            try:
+                results.append(self.db.tx_sync(cars.mint, "guro_one", [self.a, self.b, self.c][i % 3], "гонка"))
+            except GameError:
+                pass
+        ts = [threading.Thread(target=w, args=(i,)) for i in range(10)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(len(results), 1)
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM cars WHERE model_id='guro_one'").fetchone()[0]), 1)
+
+    def test_transfer_rules_and_history(self):
+        car = self.db.tx_sync(cars.buy_new, self.a, "bmw_m5")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.transfer, self.b, self.c, car)                    # не владелец
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.transfer, self.a, self.a, car)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.transfer, self.a, 999, car)
+        self.db.tx_sync(cars.transfer, self.a, self.b, car)
+        self.db.tx_sync(cars.transfer, self.b, self.c, car)
+        hist = self.db.read_sync(cars.history, car)
+        self.assertEqual([h["kind"] for h in hist], ["transfer", "transfer", "mint"])
+        self.assertEqual(self.db.read_sync(cars.get, car)["owner_id"], self.c)
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.db.tx_sync(lambda c: c.execute("UPDATE car_history SET price=1"))
+
+    def test_market_listing_buy_fee_and_locks(self):
+        car = self.db.tx_sync(cars.buy_new, self.a, "porsche_911")
+        lid = self.db.tx_sync(cars.list_car, self.a, car, 10_000_000)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.list_car, self.a, car, 1)                         # уже на рынке
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.transfer, self.a, self.b, car)                    # заблокирован
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.buy_listing, self.a, lid)                         # свой
+        sa, sb = self.bal(self.a), self.bal(self.b)
+        self.db.tx_sync(cars.buy_listing, self.b, lid)
+        self.assertEqual((self.bal(self.b), self.bal(self.a)), (sb - 10_000_000, sa + 9_700_000))
+        self.assertEqual(self.db.read_sync(cars.get, car)["owner_id"], self.b)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.buy_listing, self.c, lid)                         # уже продан
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_cancel_listing_and_limits(self):
+        car = self.db.tx_sync(cars.buy_new, self.a, "kia_rio")
+        lid = self.db.tx_sync(cars.list_car, self.a, car, 5)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.cancel_listing, self.b, lid)
+        self.db.tx_sync(cars.cancel_listing, self.a, lid)
+        self.assertEqual(self.db.read_sync(cars.get, car)["status"], "owned")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.cancel_listing, self.a, lid)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.list_car, self.a, car, 0)
+
+    def test_race_double_buy_listing(self):
+        car = self.db.tx_sync(cars.buy_new, self.a, "porsche_911")
+        lid = self.db.tx_sync(cars.list_car, self.a, car, 1_000_000)
+        ok, barrier = [], threading.Barrier(10)
+
+        def w(i):
+            barrier.wait()
+            try:
+                self.db.tx_sync(cars.buy_listing, [self.b, self.c][i % 2], lid)
+                ok.append(1)
+            except GameError:
+                pass
+        ts = [threading.Thread(target=w, args=(i,)) for i in range(10)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(len(ok), 1)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_car_mega_auction_sale_and_return(self):
+        car = self.db.tx_sync(cars.mint, "guro_royal_gt", self.a, "событие")
+        aid = self.db.tx_sync(lambda c: auction.create_car(c, self.a, car, 10_000_000, 72, 400_000_000, 100_000_000, "редкость", self.T0))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.list_car, self.a, car, 5)                         # занят аукционом
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.transfer, self.a, self.b, car)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(lambda c: auction.create_car(c, self.a, car, 1, 24, None, None, "", self.T0))
+        lot = self.db.read_sync(auction.get, aid)
+        self.assertEqual((lot["kind"], lot["item_name"], lot["car_serial"], lot["car_limit"]), ("car", "GURO Royal GT", 1, 10))
+        self.db.tx_sync(auction.bid, self.b, aid, 50_000_000, self.T0 + 10)
+        self.db.tx_sync(auction.bid, self.c, aid, 120_000_000, self.T0 + 20)       # резерв достигнут
+        self.db.tx_sync(auction.settle_due, self.T0 + 72 * 3600)
+        car_row = self.db.read_sync(cars.get, car)
+        self.assertEqual((car_row["owner_id"], car_row["status"]), (self.c, "owned"))
+        self.assertEqual(self.db.read_sync(cars.history, car)[0]["kind"], "auction")
+        a = self.db.read_sync(auction.get, aid)
+        self.assertEqual((a["status"], a["fee"]), ("sold", 6_000_000))
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+        # резерв не достигнут → автомобиль возвращается
+        car2 = self.db.tx_sync(cars.mint, "guro_royal_gt", self.a, "событие")
+        aid2 = self.db.tx_sync(lambda c: auction.create_car(c, self.a, car2, 1000, 24, None, 900_000, "", self.T0))
+        self.db.tx_sync(auction.bid, self.b, aid2, 5000, self.T0 + 5)
+        before = self.bal(self.b)
+        self.db.tx_sync(auction.settle_due, self.T0 + 24 * 3600)
+        self.assertEqual(self.db.read_sync(cars.get, car2)["owner_id"], self.a)
+        self.assertEqual(self.bal(self.b), before + 5000)
+        # снятие лота админом возвращает машину
+        car3 = self.db.tx_sync(cars.mint, "guro_royal_gt", self.a, "событие")
+        aid3 = self.db.tx_sync(lambda c: auction.create_car(c, self.a, car3, 1000, 24, None, None, "", self.T0))
+        self.db.tx_sync(adm.auction_cancel, 99, aid3, "тест", None, self.T0 + 10)
+        self.assertEqual(self.db.read_sync(cars.get, car3)["status"], "owned")
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_admin_give_take_and_models(self):
+        car = self.db.tx_sync(adm.car_give, 99, self.a, "GURO One", "победитель MOTOR FEST")
+        self.assertEqual((car["model_name"], car["serial"]), ("GURO One", 1))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.car_give, 99, self.b, "guro_one")                 # серия закрыта
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.car_give, 50, self.b, "lada_granta")              # нет прав
+        taken = self.db.tx_sync(adm.car_take, 99, car["id"], self.b, "нарушение")
+        self.assertEqual(taken["owner_id"], self.b)
+        self.assertEqual(self.db.read_sync(cars.history, car["id"])[0]["kind"], "admin")
+        self.db.tx_sync(adm.car_model_create, 99, "guro_test", "GURO Test", "Эксклюзив", "mythic", 0, 1000, 300, 2)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.car_model_edit, 99, "guro_one", "limit_total", "0")  # ниже выпущенного
+        self.db.tx_sync(adm.car_model_edit, 99, "guro_test", "limit_total", "3")
+        self.db.tx_sync(adm.car_model_edit, 99, "guro_test", "enabled", "0")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cars.mint, "guro_test", self.a, "x")                  # отключена
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM admin_log WHERE action LIKE 'car_%'").fetchone()[0]), 5)
+
+    def test_salon_filters_registry_and_collection(self):
+        rows, total = self.db.read_sync(cars.salon_page, "all", "price", 0, 8, None)
+        self.assertEqual(total, 20)                                               # без 4 лимитированных
+        self.assertEqual(rows[0]["id"], "lada_granta")
+        self.assertEqual(self.db.read_sync(cars.salon_page, "legendary", "price", 0, 8, None)[1], 4)
+        self.assertEqual(self.db.read_sync(cars.salon_page, "all", "price", 0, 8, "porsche")[1], 2)
+        self.assertEqual(self.db.read_sync(cars.salon_page, "all", "price", 0, 8, None, 2_000_000)[1], 9)
+        self.db.tx_sync(cars.buy_new, self.a, "porsche_911")
+        self.db.tx_sync(cars.mint, "guro_one", self.a, "событие")
+        rows, total = self.db.read_sync(cars.my_cars, self.a)
+        self.assertEqual((total, rows[0]["model_id"]), (2, "guro_one"))
+        self.assertEqual(self.db.read_sync(cars.stats, self.a)["value"], 8_400_000 + 10_000_000_000)
+        reg = self.db.read_sync(cars.registry)
+        self.assertEqual([m["id"] for m, _ in reg][0], "guro_one")
+        self.assertEqual(len(dict((m["id"], o) for m, o in reg)["guro_one"]), 1)
 
 
 class TestFmt(unittest.TestCase):

@@ -32,7 +32,7 @@ from aiogram import types as T  # noqa: E402
 Database = _m("db.connection").Database
 migrate = _m("db.migrations").migrate
 players = _m("game.players")
-HANDLER_NAMES = ["admin", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
+HANDLER_NAMES = ["admin", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
 ROUTERS = [_m("bot.handlers." + n).router for n in HANDLER_NAMES]
 BAD_NAME = "<b>Хакер</b> & Ко"
 
@@ -65,6 +65,7 @@ class Base(unittest.TestCase):
         perms.configure({1})
         self.user = FakeUser(1)
         self.db.tx_sync(players.ensure_user, 1, "u", BAD_NAME)
+        self.db.tx_sync(_m("game.cars").seed)
         self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=200000 WHERE user_id=1"))
 
     def tearDown(self):
@@ -131,7 +132,7 @@ class TestHandlers(Base):
             markup = [o[2] for o in m.out if o[2]]
             for kb in markup:
                 for b in kb:
-                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:")):
+                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:", "carbuyok:", "carsellok:", "carlbuyok:", "carlc:")):
                         queue.append(b["callback_data"])
         self.assertGreater(len(seen), 15)
 
@@ -473,6 +474,91 @@ class TestHandlers(Base):
         self.cb(token)
         self.assertEqual(self.db.read_sync(inv.amount_of, 1, "res_gold"), 5)
         self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT status FROM auctions WHERE id=1").fetchone()[0]), "cancelled")
+
+    # ---------- автомобили ----------
+    def test_cars_menu_salon_buy_collection(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000 WHERE user_id=1"))
+        self.assertIn("Автомобили GURO", texts(self.msg("cars")))
+        c, m = self.cb("carsal:all:price:0")
+        self.assertIn("Автосалон", texts(m))
+        self.assertTrue(any("Lada Granta" in b["text"] for o in m.out for b in (o[2] or [])))
+        for data in ("carsal:legendary:speed:0", "carmod:bugatti_chiron", "carmod:guro_one", "carhelp", "carreg", "carls", "carmk:all:price:0", "carm:0"):
+            c, m = self.cb(data)
+            self.assertFalse(c.alerts and c.alerts[0][1], data)
+        c, m = self.cb("carbuy:lada_granta")
+        self.assertIn("Подтверди", texts(m))
+        c, m = self.cb("carbuyok:lada_granta")
+        self.assertIn("Покупка завершена", texts(m))
+        self.assertIn("История владельцев", texts(m))
+        c, m = self.cb("carbuyok:guro_one")
+        self.assertTrue(c.alerts[0][1])
+        self.assertIn("Lada Granta", " ".join(b["text"] for o in self.cb("carm:0")[1].out for b in (o[2] or [])))
+        self.assertIn("Автосалон", texts(self.msg("carfind", "lada")))
+        self.assertIn("Lada Granta", texts(self.msg("car", "1")))
+
+    def test_cars_market_flow_between_players(self):
+        bob = self._second()
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000"))
+        self.cb("carbuyok:porsche_911")
+        c, m = self.cb("carsell:1:100")
+        self.assertIn("Выставить на рынок", texts(m))
+        c, m = self.cb("carsellok:1:100")
+        self.assertIn("Объявление #1", texts(m))
+        self.assertIn("Автомобиль занят", texts(self.msg("sendcar", "1 2")))
+        self.user = bob
+        c, m = self.cb("carl:1")
+        self.assertIn("Купить", " ".join(b["text"] for o in m.out for b in (o[2] or [])))
+        self.cb("carlbuyok:1")
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT owner_id FROM cars WHERE id=1").fetchone()[0]), 2)
+        c, m = self.cb("carlbuyok:1")
+        self.assertTrue(c.alerts[0][1])
+        self.assertIn("передан", texts(self.msg("sendcar", "1 1")))
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT owner_id FROM cars WHERE id=1").fetchone()[0]), 1)
+        self.assertIn("Формат", texts(self.msg("carsell")))
+        self.user = FakeUser(1)
+        self.assertIn("Лот #1", texts(self.msg("caraucnew", "1 10m 24 выкуп=50m резерв=20m")))
+        c, m = self.cb("auc:1")
+        self.assertIn("Экземпляр #1", texts(m))
+        self.assertIn("Резервная", texts(m))
+
+    def test_registry_and_admin_car_commands(self):
+        self._second()
+        self.assertIn("Выдан", texts(self.msg("givecar", "2 guro_one событие")))
+        self.assertIn("полностью выпущена", texts(self.msg("givecar", "1 guro_one")))
+        self.assertIn("GURO One", texts(self.cb("carreg")[1]))
+        self.assertIn("1/1", texts(self.cb("carreg")[1]))
+        self.assertIn("guro_one", texts(self.msg("carmodels")))
+        self.assertIn("Модель создана", texts(self.msg("newcar", "guro_x|GURO X|Эксклюзив|mythic|0|1000000|400|2")))
+        self.assertIn("Сохранено", texts(self.msg("carset", "guro_x speed 410")))
+        self.assertIn("теперь у игрока", texts(self.msg("takecar", "1 1 проверка")))
+        self.user = FakeUser(7)
+        self.db.tx_sync(players.ensure_user, 7, "z", "Z")
+        self.assertIn("Недостаточно прав", texts(self.msg("givecar", "7 lada_granta")))
+
+    def test_car_cards_fit_caption_limit(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000, first_name=? WHERE user_id=1", ("<" * 64,)))
+        self.cb("carbuyok:bmw_m5")
+        self.msg("givecar", "1 guro_royal_gt")
+        for cmd, args in (("cars", None), ("car", "1"), ("car", "2")):
+            m = self.msg(cmd, args)
+            for o in m.out:
+                if o[0] == "photo":
+                    self.assertLessEqual(len(o[1]), 1024, cmd)
+        for data in ("carc:2", "carreg", "carm:0", "carmod:guro_royal_gt"):
+            c, m = self.cb(data)
+            for o in m.out:
+                if o[0] in ("photo", "editmedia"):
+                    self.assertLessEqual(len(o[1]), 1024, data)
+                else:
+                    self.assertLessEqual(len(str(o[1])), 4096, data)
+
+    def test_all_car_images_exist(self):
+        media = _m("bot.media")
+        models = self.db.read_sync(lambda c: c.execute("SELECT id FROM car_models").fetchall())
+        for r in models:
+            self.assertIsNotNone(media._find(f"car_{r['id']}"), r["id"])
+        self.assertIsNotNone(media._find("cars"))
+        self.assertIsNotNone(media._find("auction"))
 
     def test_admin_only_for_admins(self):
         self.user = FakeUser(5)
