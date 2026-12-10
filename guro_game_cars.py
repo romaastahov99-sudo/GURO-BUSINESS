@@ -2,6 +2,8 @@
 рынок с фиксированной ценой. Выпуск лимитированных серий строго ограничен счётчиком minted (он только растёт)."""
 from guro_errors import GameError
 import guro_game_counters as counters
+import guro_game_hall as hall
+import guro_game_news as news
 from guro_game_data import CAR_FEE_PCT, CAR_MAX_LISTINGS, CAR_MODELS, PAGE_SIZE
 from guro_game_economy import add_money, adjust, now, require_user, spend_money
 
@@ -67,6 +69,10 @@ def mint(conn, model_id: str, owner_id: int, source: str, price: int = 0) -> int
     car_id = conn.execute("INSERT INTO cars(model_id,serial,owner_id,source,acquired_at,created_at) VALUES(?,?,?,?,?,?)",
                           (model_id, serial, owner_id, source, t, t)).lastrowid
     _log(conn, car_id, None, owner_id, "mint", price, source)
+    if m["limit_total"] is not None:
+        owner = conn.execute("SELECT first_name FROM users WHERE user_id=?", (owner_id,)).fetchone()[0] or "Игрок"
+        news.publish(conn, "car", f"🚗 Выпущен экземпляр {m['name']} №{serial}/{m['limit_total']}",
+                     f"Новый владелец: {owner}. Осталось в серии: {m['limit_total'] - serial}.", f"car_{model_id}", f"car:{car_id}", f"mint:{car_id}")
     return car_id
 
 

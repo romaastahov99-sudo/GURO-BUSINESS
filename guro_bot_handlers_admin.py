@@ -140,6 +140,8 @@ ADMIN_HELP = (
     "/snapshot ID [причина] · /snapshots ID · /restore ID НОМЕР_СНИМКА · /resetplayer ID\n"
     "/setting ключ значение [причина] · /roles · /setrole ID роль · /delrole ID\n"
     "/givecar ID МОДЕЛЬ · /takecar НОМЕР_АВТО [ID_кому] · /car НОМЕР · /carmodels · /newcar id|Название|класс|редкость|цена|рыночная|скорость|лимит · /carset модель поле значение\n"
+    "/eventnew Название|метрика|часы|описание · /eventreward ID места тип значение [кол-во] · /eventstart ID · /eventend ID · /eventcancel ID · /eventlist\n"
+    "/newspost Заголовок|Текст · /newshide ID\n"
     "/backup — прислать копию базы"
 )
 

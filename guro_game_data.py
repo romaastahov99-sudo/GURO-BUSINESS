@@ -68,10 +68,10 @@ ROLES = ("owner", "chief", "admin", "moderator")
 ROLE_TITLES = {"owner": "Владелец", "chief": "Главный администратор", "admin": "Администратор", "moderator": "Модератор"}
 PERMS = {
     "owner": {"*"},
-    "chief": {"car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
+    "chief": {"event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
               "penalty.ban", "penalty.freeze", "catalog.edit", "settings.edit", "snapshot", "reset", "flags",
               "stats", "integrity", "backup", "adminlog", "errors"},
-    "admin": {"car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
+    "admin": {"event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
               "penalty.freeze", "snapshot", "flags", "stats", "integrity", "adminlog", "errors"},
     "moderator": {"player.view", "history.view", "penalty.warn", "penalty.ban", "penalty.freeze", "flags", "stats"},
 }
@@ -131,3 +131,19 @@ CAR_MODELS = [
 ]
 CAR_RARITY_COLORS = {"common": (148, 163, 184), "uncommon": (74, 222, 128), "rare": (96, 165, 250), "epic": (192, 132, 252),
                      "legendary": (251, 191, 36), "mythic": (244, 114, 182), "secret": (248, 113, 113)}
+
+# --- События, новости, зал славы (этап 6) ---
+EVENT_METRICS = {   # метрика события = прирост реального счётчика игрока с момента вступления
+    "mined_total": "Добыто ресурсов",
+    "income_collected": "Собрано дохода предприятий, G",
+    "ore_sold_value": "Выручка от продажи руды, G",
+    "business_bought": "Куплено предприятий",
+    "auctions_sold": "Продано лотов на аукционе",
+    "auction_volume": "Оборот на аукционе, G",
+    "bids_placed": "Сделано ставок",
+}
+EVENT_MAX_HOURS = 24 * 30
+NEWS_RECORD_MIN = 1_000_000          # сделка на аукционе от этой суммы и дороже предыдущего рекорда — в новости
+NEWS_PAGE = 6
+HOF_MILLIONAIRE = 1_000_000
+HOF_BILLIONAIRE = 1_000_000_000

@@ -7,8 +7,10 @@ import guro_game_antifraud as antifraud
 import guro_game_auction as auction
 import guro_game_cars as cars
 import guro_game_catalog as catalog
+import guro_game_events as events
 import guro_game_inventory as inventory
 import guro_game_levels as levels
+import guro_game_news as news
 import guro_game_penalties as penalties
 import guro_game_settings as settings
 from guro_game_data import ADMIN_CONFIRM_TTL, ADMIN_MAX_AMOUNT, BUSINESSES, PENALTY_KINDS
@@ -325,6 +327,49 @@ def car_info(conn, admin_id, car_id):
     if car is None:
         raise GameError("Автомобиль не найден.")
     return car, cars.history(conn, car_id, 10)
+
+
+# ---------- события и новости ----------
+def event_create(conn, admin_id, title, metric, hours, description=""):
+    role = perms.require(conn, admin_id, "event.edit")
+    eid = events.create(conn, admin_id, title, metric, hours, description)
+    log(conn, admin_id, role, "event_create", None, f"event:{eid}", None, title)
+    return eid
+
+
+def event_reward(conn, admin_id, event_id, place_from, place_to, kind, ref, amount):
+    role = perms.require(conn, admin_id, "event.edit")
+    rid = events.add_reward(conn, event_id, place_from, place_to, kind, ref, amount)
+    log(conn, admin_id, role, "event_reward", None, f"event:{event_id}", None, f"{place_from}-{place_to}: {kind} {ref or ''} ×{amount}")
+    return rid
+
+
+def event_start(conn, admin_id, event_id):
+    role = perms.require(conn, admin_id, "event.edit")
+    events.start(conn, admin_id, event_id)
+    log(conn, admin_id, role, "event_start", None, f"event:{event_id}", "draft", "active")
+
+
+def event_end(conn, admin_id, event_id, cancel=False, notes=None):
+    role = perms.require(conn, admin_id, "event.edit")
+    winners = events.finish(conn, event_id, notes=notes, cancel=cancel)
+    log(conn, admin_id, role, "event_cancel" if cancel else "event_end", None, f"event:{event_id}", "active", "cancelled" if cancel else "finished")
+    return winners
+
+
+def news_publish(conn, admin_id, title, body):
+    role = perms.require(conn, admin_id, "news.edit")
+    nid = news.publish(conn, "admin", title[:80], body[:600], "news", None, None, admin_id)
+    log(conn, admin_id, role, "news_publish", None, f"news:{nid}", None, title)
+    return nid
+
+
+def news_hide(conn, admin_id, news_id, visible=False):
+    role = perms.require(conn, admin_id, "news.edit")
+    if news.get(conn, news_id) is None:
+        raise GameError("Новость не найдена.")
+    news.set_visible(conn, news_id, visible)
+    log(conn, admin_id, role, "news_show" if visible else "news_hide", None, f"news:{news_id}", None, None)
 
 
 # ---------- роли ----------

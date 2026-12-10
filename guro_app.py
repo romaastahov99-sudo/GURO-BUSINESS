@@ -17,6 +17,9 @@ from guro_config import Settings, is_on_mounted_volume, load_settings
 import guro_game_auction as auction
 import guro_game_cars as cars
 import guro_game_catalog as catalog
+import guro_game_events as events
+import guro_game_hall as hall
+import guro_game_news as news
 from guro_db_package import Database
 from guro_db_backup import backup_file, rotate
 from guro_db_migrations import migrate
@@ -72,7 +75,7 @@ async def backup_loop(settings: Settings) -> None:
 
 COMMANDS = [
     ("me", "👤 Профиль"), ("auction", "🔨 Аукцион"), ("pay", "💸 Перевести деньги"), ("send", "🎁 Передать предмет"),
-    ("transfers", "🧾 История переводов"), ("cars", "🚗 Автомобили"), ("mine", "⛏ Шахта"), ("sell", "📦 Продать руду"),
+    ("transfers", "🧾 История переводов"), ("cars", "🚗 Автомобили"), ("events", "🎉 События"), ("news", "📰 Новости"), ("hall", "🏛 Зал славы"), ("mine", "⛏ Шахта"), ("sell", "📦 Продать руду"),
     ("inventory", "🎒 Инвентарь"), ("business", "🏪 Бизнес"), ("city", "🏙 Города"),
     ("bank", "🏦 Банк"), ("daily", "🎁 Ежедневный бонус"), ("top", "🏆 Рейтинги"),
     ("world", "📊 Статистика мира"), ("menu", "🌐 Главное меню"), ("help", "❓ Помощь"),
@@ -100,6 +103,33 @@ async def auction_loop(bot: Bot, db: Database) -> None:
                     log.debug("Не удалось уведомить %s", uid, exc_info=True)
         except Exception:
             log.exception("Ошибка завершения аукционов")
+
+
+async def world_loop(bot: Bot, db: Database) -> None:
+    """Раз в 30 секунд: завершает события, фиксирует «первые» достижения, рассылает важные новости подписчикам."""
+    while True:
+        await asyncio.sleep(30)
+        try:
+            notes = await db.tx(events.settle_due)
+            await db.tx(hall.refresh)
+            for uid, text in notes:
+                try:
+                    await bot.send_message(uid, text)
+                except Exception:
+                    log.debug("Не удалось уведомить %s", uid, exc_info=True)
+            pending = await db.read(news.unpushed, 2)
+            if pending:
+                subs = await db.read(news.subscribers)
+                for item in pending:
+                    for uid in subs:
+                        try:
+                            await bot.send_message(uid, f"📰 <b>{item['title']}</b>\n{item['body']}")
+                        except Exception:
+                            pass
+                        await asyncio.sleep(0.05)      # лимит Telegram ~30 сообщений/сек
+                    await db.tx(news.mark_pushed, item["id"])
+        except Exception:
+            log.exception("Ошибка мирового цикла")
 
 
 async def warn_if_ephemeral(bot: Bot, settings: Settings) -> None:
@@ -147,6 +177,7 @@ async def main() -> None:
     runner = await health_server(db, settings.port)
     task = asyncio.create_task(backup_loop(settings))
     task2 = asyncio.create_task(auction_loop(bot, db))
+    task3 = asyncio.create_task(world_loop(bot, db))
     try:
         await setup_commands(bot)
         await warn_if_ephemeral(bot, settings)
@@ -154,6 +185,7 @@ async def main() -> None:
     finally:
         task.cancel()
         task2.cancel()
+        task3.cancel()
         await runner.cleanup()
         await bot.session.close()
         db.close()

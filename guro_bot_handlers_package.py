@@ -2,6 +2,7 @@ import guro_bot_handlers_admin as admin
 import guro_bot_handlers_auction as auction
 import guro_bot_handlers_bank as bank
 import guro_bot_handlers_cars as cars
+import guro_bot_handlers_events as events
 import guro_bot_handlers_business as business
 import guro_bot_handlers_cities as cities
 import guro_bot_handlers_daily as daily
@@ -16,4 +17,4 @@ import guro_bot_handlers_transfers as transfers
 def all_routers():
     # admin первым: его команды не должны перехватываться остальными
     return [admin.router, start.router, profile.router, mine.router, business.router,
-            cities.router, bank.router, inventory.router, daily.router, stats.router, transfers.router, auction.router, cars.router]
+            cities.router, bank.router, inventory.router, daily.router, stats.router, transfers.router, auction.router, cars.router, events.router]

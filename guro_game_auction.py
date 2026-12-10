@@ -6,8 +6,10 @@ import guro_game_antifraud as antifraud
 import guro_game_cars as cars
 import guro_game_catalog as catalog
 import guro_game_counters as counters
+import guro_game_hall as hall
 import guro_game_inventory as inventory
-from guro_game_data import AUCTION_BID_CANCEL_LOCK, AUCTION_FEE_PCT, AUCTION_HOURS, AUCTION_MAX_ACTIVE, AUCTION_PAIR_FLAG, AUCTION_SNIPE_EXTEND, AUCTION_SNIPE_WINDOW, PAGE_SIZE
+import guro_game_news as news
+from guro_game_data import AUCTION_BID_CANCEL_LOCK, AUCTION_FEE_PCT, AUCTION_HOURS, AUCTION_MAX_ACTIVE, AUCTION_PAIR_FLAG, AUCTION_SNIPE_EXTEND, AUCTION_SNIPE_WINDOW, NEWS_RECORD_MIN, PAGE_SIZE
 from guro_game_economy import adjust, now, require_user
 
 SORTS = {"end": "a.ends_at ASC", "new": "a.id DESC", "price": "COALESCE(a.current_bid, a.start_price) DESC",
@@ -235,6 +237,11 @@ def _finish(conn, a, t: int, notes) -> None:
         conn.execute("UPDATE bids SET status='won', closed_at=? WHERE auction_id=? AND status='active'", (t, aid))
         adjust(conn, a["seller_id"], "balance", price - fee, f"auction_sale:{aid}")
         _deliver_asset(conn, a, a["current_bidder"], price)
+        prev_max = conn.execute("SELECT COALESCE(MAX(final_price),0) FROM auctions WHERE status='sold' AND id<>?", (aid,)).fetchone()[0]
+        if price >= NEWS_RECORD_MIN and price > prev_max:
+            news.publish(conn, "record", f"💰 Новый рекорд аукциона: {price:,} G".replace(",", " "),
+                         f"Лот #{aid}: {a['item_name']} × {a['qty']}. Продавец {a['seller_name'] or a['seller_id']}.", "auction", f"auction:{aid}", f"record_sale:{aid}")
+            hall.add(conn, "record_sale", a["current_bidder"], f"Рекордная сделка: {a['item_name']}", f"куплено за {price:,} G".replace(",", " "), price, f"record_sale:{aid}")
         counters.bump(conn, a["seller_id"], "auctions_sold")
         counters.bump(conn, a["seller_id"], "auction_volume", price)
         counters.bump(conn, a["current_bidder"], "auctions_won")

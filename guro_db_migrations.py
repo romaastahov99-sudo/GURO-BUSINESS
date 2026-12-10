@@ -356,6 +356,81 @@ CREATE TRIGGER IF NOT EXISTS trg_models_minted_never_down BEFORE UPDATE OF minte
 WHEN NEW.minted < OLD.minted BEGIN SELECT RAISE(ABORT,'minted_never_decreases'); END;
 """
 
+V8_EVENTS = """
+ALTER TABLE users ADD COLUMN notify_news INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS events(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    metric TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'draft',
+    hours INTEGER NOT NULL,
+    starts_at INTEGER,
+    ends_at INTEGER,
+    created_by INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_events_status ON events(status, ends_at);
+CREATE TABLE IF NOT EXISTS event_participants(
+    event_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    joined_at INTEGER NOT NULL,
+    baseline INTEGER NOT NULL DEFAULT 0,
+    final_score INTEGER,
+    PRIMARY KEY(event_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS event_rewards(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER NOT NULL,
+    place_from INTEGER NOT NULL,
+    place_to INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    ref TEXT,
+    amount INTEGER NOT NULL CHECK(amount > 0),
+    CHECK(place_from >= 1 AND place_to >= place_from)
+);
+CREATE TABLE IF NOT EXISTS event_awards(
+    event_id INTEGER NOT NULL,
+    reward_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    place INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    note TEXT,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(event_id, reward_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS news(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    image TEXT,
+    ref TEXT,
+    dedupe_key TEXT UNIQUE,
+    visible INTEGER NOT NULL DEFAULT 1,
+    pushed INTEGER NOT NULL DEFAULT 0,
+    created_by INTEGER,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_news_kind ON news(kind, id);
+CREATE TABLE IF NOT EXISTS hall_of_fame(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    value INTEGER,
+    ref TEXT UNIQUE,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hof_cat ON hall_of_fame(category, id);
+CREATE TRIGGER IF NOT EXISTS trg_hof_ro_upd BEFORE UPDATE ON hall_of_fame BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_hof_ro_del BEFORE DELETE ON hall_of_fame BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_awards_ro_upd BEFORE UPDATE ON event_awards BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_awards_ro_del BEFORE DELETE ON event_awards BEGIN SELECT RAISE(ABORT,'append_only'); END;
+"""
+
 MIGRATIONS = [
     (1, "baseline_v0_3", V1_BASELINE),
     (2, "ledger_indexes_guards", V2_LEDGER_GUARDS),
@@ -364,6 +439,7 @@ MIGRATIONS = [
     (5, "admin_catalog_journal", V5_ADMIN),
     (6, "transfers_auctions", V6_TRADE),
     (7, "cars", V7_CARS),
+    (8, "events_news_hall", V8_EVENTS),
 ]
 LATEST = MIGRATIONS[-1][0]
 
