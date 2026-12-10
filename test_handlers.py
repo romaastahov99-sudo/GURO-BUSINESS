@@ -32,7 +32,7 @@ from aiogram import types as T  # noqa: E402
 Database = _m("db.connection").Database
 migrate = _m("db.migrations").migrate
 players = _m("game.players")
-HANDLER_NAMES = ["admin", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
+HANDLER_NAMES = ["admin", "events", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
 ROUTERS = [_m("bot.handlers." + n).router for n in HANDLER_NAMES]
 BAD_NAME = "<b>Хакер</b> & Ко"
 
@@ -559,6 +559,69 @@ class TestHandlers(Base):
             self.assertIsNotNone(media._find(f"car_{r['id']}"), r["id"])
         self.assertIsNotNone(media._find("cars"))
         self.assertIsNotNone(media._find("auction"))
+
+    # ---------- события, новости, зал славы ----------
+    def test_events_full_flow_through_telegram_layer(self):
+        bob = self._second()
+        self.assertIn("Событие #1 создано", texts(self.msg("eventnew", "Гонка шахтёров|mined_total|24|Копай больше всех")))
+        self.assertIn("Формат", texts(self.msg("eventnew", "только название")))
+        self.assertIn("Награда добавлена", texts(self.msg("eventreward", "1 1 money 5000")))
+        self.assertIn("Награда добавлена", texts(self.msg("eventreward", "1 2-3 item res_gold 2")))
+        self.assertIn("Награда добавлена", texts(self.msg("eventreward", "1 1 car guro_one")))
+        self.assertIn("запущено", texts(self.msg("eventstart", "1")))
+        self.assertIn("Гонка шахтёров", texts(self.msg("eventlist")))
+        self.assertIn("Идёт сейчас: 1", texts(self.msg("events")))
+        c, m = self.cb("evc:1")
+        self.assertIn("Награды", texts(m))
+        self.assertIn("Участвовать", " ".join(b["text"] for o in m.out for b in (o[2] or [])))
+        self.cb("evj:1")
+        self.user = bob
+        self.cb("evj:1")
+        c, m = self.cb("evj:1")
+        self.assertTrue(c.alerts[0][1])                                      # повторное вступление
+        for _ in range(3):
+            self.db.tx_sync(_m("game.counters").bump, 2, "mined_total", 10)
+        self.user = FakeUser(1)
+        self.db.tx_sync(_m("game.counters").bump, 1, "mined_total", 5)
+        self.assertIn("Событие завершено", texts(self.msg("eventend", "1")))
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT owner_id FROM cars WHERE model_id='guro_one'").fetchone()[0]), 2)
+        c, m = self.cb("evc:1")
+        self.assertIn("завершено", texts(m))
+        self.assertIn("Завершилось", " ".join(b["text"] for o in self.cb("news")[1].out for b in (o[2] or [])))
+        for data in ("newsl:event:0", "newsl:all:0", "newsd", "newssub:1", "newssub:0", "hall", "halll", "hallr:all", "hallr:event_winner", "ev"):
+            c, m = self.cb(data)
+            self.assertFalse(c.alerts and c.alerts[0][1], data)
+        news_id = self.db.read_sync(lambda c: c.execute("SELECT id FROM news ORDER BY id DESC LIMIT 1").fetchone()[0])
+        self.assertTrue(texts(self.cb(f"newsc:{news_id}")[1]))
+        self.assertIn("Победитель события", texts(self.cb("hallr:all")[1]))
+
+    def test_admin_news_commands_and_permissions(self):
+        self.assertIn("опубликована", texts(self.msg("newspost", "Привет|Это тест")))
+        nid = self.db.read_sync(lambda c: c.execute("SELECT id FROM news ORDER BY id DESC LIMIT 1").fetchone()[0])
+        self.assertIn("скрыта", texts(self.msg("newshide", str(nid))))
+        self.assertNotIn("Привет", " ".join(b["text"] for o in self.cb("news")[1].out for b in (o[2] or [])))
+        self.assertIn("Формат", texts(self.msg("newspost", "без текста")))
+        self.user = FakeUser(9)
+        self.db.tx_sync(players.ensure_user, 9, "x", "Икс")
+        self.assertIn("Недостаточно прав", texts(self.msg("newspost", "Взлом|Текст")))
+        self.assertIn("Недостаточно прав", texts(self.msg("eventnew", "X|mined_total|5")))
+        self.assertIn("только администрации", texts(self.msg("eventlist")))
+        self.assertIn("Зал славы", texts(self.msg("hall")))
+
+    def test_event_and_news_screens_fit_limits(self):
+        self._second()
+        self.msg("eventnew", "Очень длинное название события для проверки лимитов подписи|mined_total|24|" + "описание " * 30)
+        self.msg("eventreward", "1 1 money 5000")
+        self.msg("eventreward", "1 2-5 item res_gold 2")
+        self.msg("eventstart", "1")
+        self.cb("evj:1")
+        for data in ("evc:1", "ev", "news", "hall", "halll"):
+            c, m = self.cb(data)
+            for o in m.out:
+                if o[0] in ("photo", "editmedia"):
+                    self.assertLessEqual(len(o[1]), 1024, data)
+                elif o[0] != "delete":
+                    self.assertLessEqual(len(str(o[1])), 4096, data)
 
     def test_admin_only_for_admins(self):
         self.user = FakeUser(5)

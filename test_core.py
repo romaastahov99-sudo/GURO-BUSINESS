@@ -16,6 +16,9 @@ from guro_fmt import clip, esc, gshort, money, short
 import guro_game_antifraud as antifraud
 import guro_game_auction as auction
 import guro_game_cars as cars
+import guro_game_events as events
+import guro_game_hall as hall
+import guro_game_news as news
 import guro_game_transfers as transfers
 import guro_game_bank as bank
 import guro_game_businesses as businesses
@@ -1258,6 +1261,193 @@ class TestCars(Base):
         reg = self.db.read_sync(cars.registry)
         self.assertEqual([m["id"] for m, _ in reg][0], "guro_one")
         self.assertEqual(len(dict((m["id"], o) for m, o in reg)["guro_one"]), 1)
+
+
+class TestEvents(Base):
+    def setUp(self):
+        super().setUp()
+        self.u = [self.user(i, f"P{i}") for i in (1, 2, 3, 4)]
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000"))
+
+    def make(self, metric="mined_total", hours=24, rewards=((1, 1, "money", None, 5000), (2, 3, "item", "res_gold", 2))):
+        eid = self.db.tx_sync(adm.event_create, 99, "Гонка шахтёров", metric, hours, "тест")
+        for r in rewards:
+            self.db.tx_sync(adm.event_reward, 99, eid, *r)
+        return eid
+
+    def bump(self, uid, key, n):
+        self.db.tx_sync(counters.bump, uid, key, n)
+
+    def test_lifecycle_scores_only_real_actions_after_join(self):
+        eid = self.make()
+        with self.assertRaises(GameError):
+            self.db.tx_sync(events.start, 99, 999)
+        self.bump(1, "mined_total", 100)                                   # до вступления — не считается
+        self.db.tx_sync(adm.event_start, 99, eid)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(events.join, 1, 999)
+        self.db.tx_sync(events.join, 1, eid)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(events.join, 1, eid)                           # повторно
+        self.db.tx_sync(events.join, 2, eid)
+        self.bump(1, "mined_total", 30)
+        self.bump(2, "mined_total", 50)
+        table = self.db.read_sync(events.standings, eid)
+        self.assertEqual([(r["user_id"], r["score"]) for r in table], [(2, 50), (1, 30)])
+        self.assertEqual(self.db.read_sync(events.place_of, eid, 1)[:2], (2, 30))
+        self.assertIsNone(self.db.read_sync(events.place_of, eid, 3))
+
+    def test_finish_awards_once_and_publishes_news_and_hall(self):
+        eid = self.make()
+        self.db.tx_sync(adm.event_start, 99, eid)
+        for uid, pts in ((1, 10), (2, 50), (3, 30), (4, 0)):
+            self.db.tx_sync(events.join, uid, eid)
+            if pts:
+                self.bump(uid, "mined_total", pts)
+        notes = []
+        winners = self.db.tx_sync(adm.event_end, 99, eid, False, notes)
+        self.assertEqual([w[1] for w in winners], [2, 3, 1])                # 4-й с нулём не награждается
+        self.assertEqual(self.row(2)["balance"], 1_005_000)
+        self.assertEqual((self.db.read_sync(inventory.amount_of, 3, "res_gold"), self.db.read_sync(inventory.amount_of, 1, "res_gold")), (2, 2))
+        self.assertEqual(self.db.read_sync(inventory.amount_of, 4, "res_gold"), 0)
+        self.assertEqual(len(notes), 3)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.event_end, 99, eid)                         # повторное завершение
+        self.assertEqual(self.row(2)["balance"], 1_005_000)
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM event_awards").fetchone()[0]), 3)
+        titles = [n["title"] for n in self.db.read_sync(news.latest, "event")[0]]
+        self.assertTrue(any("Стартовало" in t for t in titles) and any("Завершилось" in t for t in titles))
+        self.assertEqual(self.db.read_sync(hall.records, "event_winner")[0]["user_id"], 2)
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.db.tx_sync(lambda c: c.execute("DELETE FROM event_awards"))
+        # итоговые очки зафиксированы: поздние действия ничего не меняют
+        self.bump(1, "mined_total", 9999)
+        self.assertEqual(self.db.read_sync(events.standings, eid)[0]["score"], 50)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_ties_and_blocked_players(self):
+        eid = self.make(rewards=((1, 1, "money", None, 1000),))
+        self.db.tx_sync(adm.event_start, 99, eid)
+        self.db.tx_sync(events.join, 3, eid)
+        self.db.tx_sync(events.join, 1, eid)
+        self.bump(1, "mined_total", 10)
+        self.bump(3, "mined_total", 10)
+        self.db.tx_sync(adm.punish, 99, 3, "ban", 3600, "тест")           # заблокированный не получает приз
+        winners = self.db.tx_sync(adm.event_end, 99, eid)
+        self.assertEqual([w[1] for w in winners], [1])
+        self.assertEqual(self.row(1)["balance"], 1_001_000)
+
+    def test_car_reward_respects_series_limit(self):
+        eid = self.make(rewards=((1, 3, "car", "guro_one", 1),))
+        self.db.tx_sync(adm.event_start, 99, eid)
+        for uid, pts in ((1, 30), (2, 20), (3, 10)):
+            self.db.tx_sync(events.join, uid, eid)
+            self.bump(uid, "mined_total", pts)
+        self.db.tx_sync(adm.event_end, 99, eid)
+        owners = self.db.read_sync(lambda c: [r[0] for r in c.execute("SELECT owner_id FROM cars WHERE model_id='guro_one'")])
+        self.assertEqual(owners, [1])                                       # единственный экземпляр у победителя
+        fails = self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM event_awards WHERE status='failed'").fetchone()[0])
+        self.assertEqual(fails, 2)
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT minted FROM car_models WHERE id='guro_one'").fetchone()[0]), 1)
+        self.assertTrue(any("Выпущен экземпляр" in n["title"] for n in self.db.read_sync(news.latest, "car")[0]))
+        self.db.tx_sync(hall.refresh)
+        self.assertTrue(any(r["category"] == "unique_car" for r in self.db.read_sync(hall.records)))
+
+    def test_validation_and_permissions(self):
+        for args in (("x", "нет_метрики", 5), ("", "mined_total", 5), ("x", "mined_total", 0), ("x", "mined_total", 10 ** 6)):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(adm.event_create, 99, *args)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.event_create, 50, "x", "mined_total", 5)    # модератору нельзя
+        eid = self.db.tx_sync(adm.event_create, 99, "x", "mined_total", 5)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.event_start, 99, eid)                       # нет наград
+        for bad in ((0, 1, "money", None, 5), (2, 1, "money", None, 5), (1, 1, "money", None, 0), (1, 1, "item", "нет", 1), (1, 1, "car", "нет", 1), (1, 1, "xxx", None, 1)):
+            with self.assertRaises(GameError, msg=str(bad)):
+                self.db.tx_sync(adm.event_reward, 99, eid, *bad)
+
+    def test_cancel_and_settle_due(self):
+        eid = self.make(hours=1)
+        self.db.tx_sync(adm.event_start, 99, eid)
+        self.db.tx_sync(events.join, 1, eid)
+        self.bump(1, "mined_total", 5)
+        t = self.db.read_sync(lambda c: events.get(c, eid)["ends_at"])
+        self.assertEqual(self.db.tx_sync(events.settle_due, t - 1), [])
+        notes = self.db.tx_sync(events.settle_due, t)
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(self.db.tx_sync(events.settle_due, t + 5), [])
+        eid2 = self.make()
+        self.db.tx_sync(adm.event_start, 99, eid2)
+        self.db.tx_sync(events.join, 1, eid2)
+        self.bump(1, "mined_total", 5)
+        before = self.row(1)["balance"]
+        self.assertEqual(self.db.tx_sync(adm.event_end, 99, eid2, True), [])
+        self.assertEqual(self.row(1)["balance"], before)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(events.join, 2, eid2)                           # отменённое событие
+        self.assertEqual(self.db.read_sync(lambda c: events.get(c, eid2)["status"]), "cancelled")
+
+    def test_race_double_finish_pays_once(self):
+        eid = self.make(rewards=((1, 1, "money", None, 7000),))
+        self.db.tx_sync(adm.event_start, 99, eid)
+        self.db.tx_sync(events.join, 1, eid)
+        self.bump(1, "mined_total", 5)
+        ok, barrier = [], threading.Barrier(8)
+
+        def w():
+            barrier.wait()
+            try:
+                self.db.tx_sync(events.finish, eid)
+                ok.append(1)
+            except GameError:
+                pass
+        ts = [threading.Thread(target=w) for _ in range(8)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(len(ok), 1)
+        self.assertEqual(self.row(1)["balance"], 1_007_000)
+
+    def test_news_dedupe_hide_digest_and_subscription(self):
+        a = self.db.tx_sync(news.publish, "admin", "Т", "Б", None, None, "k1")
+        self.assertIsNotNone(a)
+        self.assertIsNone(self.db.tx_sync(news.publish, "admin", "Т", "Б", None, None, "k1"))
+        nid = self.db.tx_sync(adm.news_publish, 99, "Объявление", "Текст")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.news_publish, 50, "x", "y")
+        self.db.tx_sync(adm.news_hide, 99, nid)
+        self.assertNotIn(nid, [n["id"] for n in self.db.read_sync(news.latest)[0]])
+        self.assertEqual(self.db.read_sync(news.get, nid)["visible"], 0)    # запись остаётся
+        d = self.db.read_sync(news.digest)
+        self.assertGreaterEqual(d["active"], 0)
+        self.db.tx_sync(news.set_subscription, 1, True)
+        self.assertEqual(self.db.read_sync(news.subscribers), [1])
+
+    def test_auction_record_news_and_hall(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=9000000"))
+        self.db.tx_sync(inventory.add_item, 1, "res_gold", 5)
+        aid = self.db.tx_sync(lambda c: auction.create(c, 1, "res_gold", 1, 2_000_000, 24, None, None, "", 1000))
+        self.db.tx_sync(auction.bid, 2, aid, 2_000_000, 1010)
+        self.db.tx_sync(auction.settle_due, 1000 + 24 * 3600)
+        self.assertTrue(any("рекорд" in n["title"].lower() for n in self.db.read_sync(news.latest, "record")[0]))
+        self.assertEqual(self.db.read_sync(hall.records, "record_sale")[0]["user_id"], 2)
+        self.db.tx_sync(inventory.add_item, 1, "res_gold", 5)
+        aid2 = self.db.tx_sync(lambda c: auction.create(c, 1, "res_gold", 1, 1_000_000, 24, None, None, "", 5000))
+        self.db.tx_sync(auction.bid, 2, aid2, 1_000_000, 5010)
+        self.db.tx_sync(auction.settle_due, 5000 + 24 * 3600)
+        self.assertEqual(len(self.db.read_sync(hall.records, "record_sale")), 1)   # не рекорд — не пишем
+
+    def test_hall_first_millionaire_once_and_append_only(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=500 WHERE user_id IN (1,2,3,4)"))
+        self.assertEqual(self.db.tx_sync(hall.refresh), 0)
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1500000 WHERE user_id=3"))
+        self.assertEqual(self.db.tx_sync(hall.refresh), 1)
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=9000000 WHERE user_id=2"))
+        self.assertEqual(self.db.tx_sync(hall.refresh), 0)                  # первый — только один раз
+        rec = self.db.read_sync(hall.records, "first_millionaire")
+        self.assertEqual((len(rec), rec[0]["user_id"]), (1, 3))
+        for sql in ("UPDATE hall_of_fame SET user_id=2", "DELETE FROM hall_of_fame"):
+            with self.assertRaises(sqlite3.DatabaseError):
+                self.db.tx_sync(lambda c, q=sql: c.execute(q))
+        self.assertEqual(self.db.read_sync(hall.leaders)["Самый богатый"]["user_id"], 2)
 
 
 class TestFmt(unittest.TestCase):
