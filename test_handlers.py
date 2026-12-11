@@ -44,6 +44,8 @@ class FakeUser:
 
 class Settings:
     admin_ids = frozenset({1})
+    backup_dir = ""
+    backup_send_hours = 24
 
 
 perms = _m("admin.perms")
@@ -63,6 +65,7 @@ class Base(unittest.TestCase):
         self.db = Database(path)
         self.db.open()
         perms.configure({1})
+        Settings.backup_dir = os.path.join(self.tmp.name, "bk")
         self.user = FakeUser(1)
         self.db.tx_sync(players.ensure_user, 1, "u", BAD_NAME)
         self.db.tx_sync(_m("game.cars").seed)
@@ -622,6 +625,83 @@ class TestHandlers(Base):
                     self.assertLessEqual(len(o[1]), 1024, data)
                 elif o[0] != "delete":
                     self.assertLessEqual(len(str(o[1])), 4096, data)
+
+    # ---------- копии и восстановление ----------
+    def _doc(self, path, name="copy.db"):
+        import types as _t
+        fid = f"f{os.path.getsize(path)}{name}"
+        sys.modules["_stub_bot"].FakeBot.files[fid] = path
+        return _t.SimpleNamespace(file_id=fid, file_name=name, file_size=os.path.getsize(path))
+
+    def _owner_msg(self, text, doc=None, user=None):
+        reply = T.Message("файл", self.user, document=doc) if doc else None
+        return T.Message(text, user or self.user, reply_to=reply)
+
+    def test_backup_and_dbinfo_commands(self):
+        sys.modules["_stub_bot"].FakeBot.sent.clear()
+        self.msg("backup")
+        self.assertTrue(any(x[0] == "doc" for x in sys.modules["_stub_bot"].FakeBot.sent))
+        t = texts(self.msg("dbinfo"))
+        self.assertIn("База данных", t)
+        self.assertIn("игроков 1", t)
+        self.assertIn("ещё не отправлялась", t)
+        self.user = FakeUser(9)
+        self.db.tx_sync(players.ensure_user, 9, "x", "Икс")
+        self.assertIn("только администрации", texts(self.msg("dbinfo")))
+
+    def test_restoredb_full_flow_and_safety(self):
+        bk = _m("db.backup")
+        path, _ = bk.backup_verified(self.db.path, os.path.join(self.tmp.name, "src"), "t")
+        self.db.tx_sync(players.ensure_user, 2, "b", "Боб")
+        self.db.tx_sync(players.ensure_user, 3, "c", "Вика")
+        count = lambda: self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+        self.assertEqual(count(), 3)
+        m = self._owner_msg("/restoredb", self._doc(path))
+        call(self.handler("message", "restoredb"), m, db=self.db, settings=Settings)
+        t = texts(m)
+        self.assertIn("Восстановление базы", t)
+        self.assertIn("В файле: игроков 1", t)
+        self.assertIn("Сейчас:  игроков 3", t)
+        self.assertEqual(count(), 3)                                   # до подтверждения ничего не меняется
+        token = next(b["callback_data"] for o in m.out for b in (o[2] or []) if b["callback_data"].startswith("dbr:"))
+        c = T.CallbackQuery(token, self.user, T.Message("", self.user))
+        call(self.handler("callback", token), c, db=self.db, settings=Settings)
+        self.assertEqual(count(), 1)
+        self.assertIn("База восстановлена", texts(c.message))
+        self.assertEqual(len(os.listdir(Settings.backup_dir)) > 0, True)
+        c2 = T.CallbackQuery(token, self.user, T.Message("", self.user))
+        call(self.handler("callback", token), c2, db=self.db, settings=Settings)
+        self.assertTrue(c2.alerts[0][1])                               # повторное подтверждение отклонено
+        self.assertEqual(count(), 1)
+        self.db.tx_sync(players.ensure_user, 4, "d", "Дима")           # база после восстановления рабочая
+        self.assertEqual(count(), 2)
+
+    def test_restoredb_rejects_bad_file_non_owner_and_cancel(self):
+        bad = os.path.join(self.tmp.name, "junk.db")
+        with open(bad, "w") as f:
+            f.write("мусор" * 600)
+        m = self._owner_msg("/restoredb", self._doc(bad, "junk.db"))
+        call(self.handler("message", "restoredb"), m, db=self.db, settings=Settings)
+        self.assertIn("нельзя использовать", texts(m))
+        m0 = self._owner_msg("/restoredb")
+        call(self.handler("message", "restoredb"), m0, db=self.db, settings=Settings)
+        self.assertIn("Ответь командой", texts(m0))
+        bk = _m("db.backup")
+        path, _ = bk.backup_verified(self.db.path, os.path.join(self.tmp.name, "src"), "t")
+        stranger = FakeUser(9)
+        self.db.tx_sync(players.ensure_user, 9, "x", "Икс")
+        m2 = self._owner_msg("/restoredb", self._doc(path), stranger)
+        call(self.handler("message", "restoredb"), m2, db=self.db, settings=Settings)
+        self.assertIn("только владельцу", texts(m2))
+        m3 = self._owner_msg("/restoredb", self._doc(path))
+        call(self.handler("message", "restoredb"), m3, db=self.db, settings=Settings)
+        token = next(b["callback_data"] for o in m3.out for b in (o[2] or []) if b["callback_data"].startswith("dbr:"))
+        c = T.CallbackQuery(token.replace("dbr:", "dbx:"), self.user, T.Message("", self.user))
+        call(self.handler("callback", "dbx:"), c, db=self.db)
+        self.assertIn("Отменено", texts(c.message))
+        c = T.CallbackQuery(token, stranger, T.Message("", stranger))
+        call(self.handler("callback", token), c, db=self.db, settings=Settings)
+        self.assertTrue(c.alerts[0][1])                                # чужой не может подтвердить
 
     def test_admin_only_for_admins(self):
         self.user = FakeUser(5)

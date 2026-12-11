@@ -1,7 +1,9 @@
 """Тесты ядра (stdlib unittest, без aiogram). Запуск: python -m unittest discover -s tests -v"""
+import gzip
 import os
 import random
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -10,6 +12,10 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from guro_db_package import Database
+import guro_db_backup as bk
+import guro_db_migrations as mg
+import guro_boot as boot_mod
+from guro_config import Settings, load_settings
 from guro_db_migrations import LATEST, MIGRATIONS, get_version, migrate
 from guro_errors import GameError
 from guro_fmt import clip, esc, gshort, money, short
@@ -1448,6 +1454,187 @@ class TestEvents(Base):
             with self.assertRaises(sqlite3.DatabaseError):
                 self.db.tx_sync(lambda c, q=sql: c.execute(q))
         self.assertEqual(self.db.read_sync(hall.leaders)["Самый богатый"]["user_id"], 2)
+
+
+class TestBackupRestoreBoot(Base):
+    def setUp(self):
+        super().setUp()
+        for i in (1, 2, 3):
+            self.user(i, f"П{i}")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=777 WHERE user_id=1"))
+        self.db.tx_sync(inventory.add_item, 1, "res_gold", 4)
+        self.db.tx_sync(cars.seed)
+        self.db.tx_sync(cars.mint, "guro_one", 1, "тест")
+        self.bdir = os.path.join(self.tmp.name, "bk")
+
+    def players(self):
+        return self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+
+    def test_verified_backup_and_gzip_roundtrip(self):
+        path, summary = bk.backup_verified(self.path, self.bdir, "t")
+        self.assertEqual((summary["players"], summary["cars"], summary["schema"]), (3, 1, LATEST))
+        gz, sha = bk.gzip_copy(path)
+        back = bk.gunzip_to(gz, os.path.join(self.tmp.name, "r.db"))
+        self.assertEqual(bk.read_summary(back)["players"], 3)
+        import hashlib
+        with open(back, "rb") as f:
+            self.assertEqual(hashlib.sha256(f.read()).hexdigest(), sha)
+        self.assertEqual(len(bk.list_backups(self.bdir)), 1)
+
+    def test_read_summary_rejects_bad_files(self):
+        d = self.tmp.name
+        cases = {}
+        cases["missing.db"] = None
+        with open(os.path.join(d, "text.db"), "w") as f:
+            f.write("hello" * 1000)
+        cases["text.db"] = True
+        path, _ = bk.backup_verified(self.path, self.bdir, "t")
+        with open(path, "rb") as f:
+            data = f.read()
+        with open(os.path.join(d, "trunc.db"), "wb") as f:
+            f.write(data[: len(data) // 2])
+        cases["trunc.db"] = True
+        c = sqlite3.connect(os.path.join(d, "other.db")); c.execute("CREATE TABLE x(a)"); c.executemany("INSERT INTO x VALUES(?)", [(i,) for i in range(2000)]); c.commit(); c.close()
+        cases["other.db"] = True
+        bad = bytearray(data); bad[len(bad) // 2: len(bad) // 2 + 4096] = os.urandom(4096)
+        with open(os.path.join(d, "corrupt.db"), "wb") as f:
+            f.write(bytes(bad))
+        cases["corrupt.db"] = True
+        for name in cases:
+            with self.assertRaises(ValueError, msg=name):
+                bk.read_summary(os.path.join(d, name))
+
+    def test_restore_replaces_state_and_keeps_safety_copy(self):
+        path, _ = bk.backup_verified(self.path, self.bdir, "t")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=5 WHERE user_id=1"))
+        self.user(4, "Новый")
+        self.assertEqual(self.players(), 4)
+        info, safety = self.db.restore_from(path, self.bdir)
+        self.assertEqual(self.players(), 3)
+        self.assertEqual(self.row(1)["balance"], 777)
+        self.assertEqual(self.db.read_sync(inventory.amount_of, 1, "res_gold"), 4)
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM cars").fetchone()[0]), 1)
+        self.assertEqual(bk.read_summary(safety)["players"], 4)           # прежнее состояние сохранено
+        self.db.tx_sync(adm.money_edit, 99, 1, 1)                          # база после восстановления рабочая
+        self.assertEqual(self.row(1)["balance"], 778)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_restore_old_schema_gets_migrated_without_loss(self):
+        old = os.path.join(self.tmp.name, "legacy.db")
+        c = sqlite3.connect(old)
+        c.executescript(OLD_SCHEMA)
+        c.execute("INSERT INTO users(user_id,username,first_name,balance,bank,xp,level,city,last_mine,last_daily,vip,created_at) VALUES(70,'x','Старый',9999,100,10,2,'Казань',0,NULL,0,'2026-01-01T00:00:00')")
+        c.execute("INSERT INTO inventory VALUES(70,'Золото',3)")
+        c.execute("INSERT INTO businesses(user_id,name,level,last_claim) VALUES(70,'Завод',1,0)")
+        c.commit(); c.close()
+        info, safety = self.db.restore_from(old, self.bdir)
+        self.assertEqual(info["schema"], 0)                                 # база старой версии (до миграций)
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("PRAGMA user_version").fetchone()[0]), LATEST)
+        self.assertEqual(self.players(), 1)
+        self.assertEqual(self.row(70)["balance"], 9999)
+        self.assertEqual(self.db.read_sync(inventory.amount_of, 70, "res_gold"), 3)    # «Золото» → res_gold
+        self.assertEqual(len(self.db.read_sync(businesses.owned, 70)), 1)
+
+    def test_restore_rejects_newer_schema_and_failure_rolls_back(self):
+        path, _ = bk.backup_verified(self.path, self.bdir, "t")
+        newer = os.path.join(self.tmp.name, "newer.db")
+        import shutil as sh
+        sh.copyfile(path, newer)
+        c = sqlite3.connect(newer); c.execute(f"PRAGMA user_version={LATEST + 5}"); c.close()
+        with self.assertRaises(ValueError):
+            self.db.restore_from(newer, self.bdir)
+        self.assertEqual(self.players(), 3)
+        # сбой миграции после замены файла → возврат прежней базы
+        self.user(4, "Остаётся")
+        original = mg.migrate
+
+        def boom(*a, **k):
+            raise RuntimeError("миграция упала")
+        mg.migrate = boom
+        try:
+            with self.assertRaises(RuntimeError):
+                self.db.restore_from(path, self.bdir)
+        finally:
+            mg.migrate = original
+        self.assertEqual(self.players(), 4)                                # прежняя база на месте
+        self.db.tx_sync(adm.money_edit, 99, 4, 5)                          # и работает
+
+    def test_restore_while_other_threads_work(self):
+        path, _ = bk.backup_verified(self.path, self.bdir, "t")
+        errors, stop = [], threading.Event()
+
+        def worker():
+            while not stop.is_set():
+                try:
+                    self.db.tx_sync(lambda c: c.execute("UPDATE users SET xp=xp+1 WHERE user_id=2"))
+                except Exception as e:
+                    errors.append(e)
+                    return
+        ts = [threading.Thread(target=worker) for _ in range(4)]
+        [t.start() for t in ts]
+        self.db.restore_from(path, self.bdir)
+        stop.set(); [t.join() for t in ts]
+        self.assertEqual(errors, [])
+        self.assertEqual(self.players(), 3)
+
+    def test_boot_fresh_then_existing_and_legacy(self):
+        d = tempfile.mkdtemp()
+        st = Settings("t", frozenset({99}), os.path.join(d, "g.db"), os.path.join(d, "bk"), 3, 24, 0)
+        db, info = boot_mod.prepare(st)
+        self.assertTrue(info.fresh_database)
+        self.assertEqual((info.players, info.schema), (0, LATEST))
+        db.tx_sync(players.ensure_user, 5, "u", "Игрок")
+        db.tx_sync(lambda c: c.execute("UPDATE users SET balance=4242 WHERE user_id=5"))
+        db.close()
+        db, info = boot_mod.prepare(st)                                      # перезапуск
+        self.assertFalse(info.fresh_database)
+        self.assertEqual(info.players, 1)
+        self.assertEqual(db.read_sync(lambda c: c.execute("SELECT balance FROM users WHERE user_id=5").fetchone()[0]), 4242)
+        db.close()
+        legacy = os.path.join(d, "legacy.db")
+        c = sqlite3.connect(legacy); c.executescript(OLD_SCHEMA)
+        c.execute("INSERT INTO users(user_id,username,first_name,balance,bank,xp,level,city,last_mine,last_daily,vip,created_at) VALUES(8,'x','Л',123,0,0,1,'Москва',0,NULL,0,'2026-01-01T00:00:00')")
+        c.commit(); c.close()
+        st2 = Settings("t", frozenset({99}), legacy, os.path.join(d, "bk2"), 3, 24, 0)
+        db2, info2 = boot_mod.prepare(st2)
+        self.assertFalse(info2.fresh_database)
+        self.assertEqual((info2.players, info2.schema), (1, LATEST))
+        self.assertEqual(db2.read_sync(lambda c: c.execute("SELECT balance FROM users WHERE user_id=8").fetchone()[0]), 123)
+        self.assertTrue(os.listdir(os.path.join(d, "bk2")))                  # копия перед миграцией
+        db2.close()
+
+    def test_settings_from_environment_has_no_hosting_specifics(self):
+        old = {k: os.environ.get(k) for k in ("BOT_TOKEN", "ADMIN_IDS", "PORT", "HEALTH_PORT", "DB_PATH", "BACKUP_SEND_HOURS")}
+        try:
+            for k in old:
+                os.environ.pop(k, None)
+            s = load_settings()
+            self.assertEqual((s.port, s.backup_send_hours, s.db_path), (0, 24, "guro_business.db"))
+            self.assertFalse(hasattr(s, "on_render"))
+            os.environ.update({"ADMIN_IDS": "1, 2;3", "PORT": "8080", "BACKUP_SEND_HOURS": "6"})
+            s = load_settings()
+            self.assertEqual((s.admin_ids, s.port, s.backup_send_hours), (frozenset({1, 2, 3}), 8080, 6))
+        finally:
+            for k, v in old.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
+
+    def test_cli_restore_script(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        script = next(p for p in (os.path.join(here, "..", "scripts", "restore_db.py"), os.path.join(here, "restore_db.py")) if os.path.exists(p))
+        path, _ = bk.backup_verified(self.path, self.bdir, "t")
+        gz, _ = bk.gzip_copy(path)
+        target = os.path.join(self.tmp.name, "server.db")
+        r = subprocess.run([sys.executable, script, gz, "--db", target], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(bk.read_summary(target)["players"], 3)
+        bad = os.path.join(self.tmp.name, "bad.db")
+        with open(bad, "w") as f:
+            f.write("x" * 3000)
+        r = subprocess.run([sys.executable, script, bad, "--db", target], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(bk.read_summary(target)["players"], 3)             # неверный файл ничего не меняет
 
 
 class TestFmt(unittest.TestCase):
