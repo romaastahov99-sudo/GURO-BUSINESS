@@ -431,6 +431,10 @@ CREATE TRIGGER IF NOT EXISTS trg_awards_ro_upd BEFORE UPDATE ON event_awards BEG
 CREATE TRIGGER IF NOT EXISTS trg_awards_ro_del BEFORE DELETE ON event_awards BEGIN SELECT RAISE(ABORT,'append_only'); END;
 """
 
+V9_META = """
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
 MIGRATIONS = [
     (1, "baseline_v0_3", V1_BASELINE),
     (2, "ledger_indexes_guards", V2_LEDGER_GUARDS),
@@ -440,6 +444,7 @@ MIGRATIONS = [
     (6, "transfers_auctions", V6_TRADE),
     (7, "cars", V7_CARS),
     (8, "events_news_hall", V8_EVENTS),
+    (9, "meta", V9_META),
 ]
 LATEST = MIGRATIONS[-1][0]
 

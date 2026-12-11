@@ -2,8 +2,10 @@
 import asyncio
 import logging
 import os
+import shutil
 import tempfile
 import time
+import uuid
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -13,7 +15,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 import guro_admin_perms as perms
 import guro_admin_service as service
 from guro_bot_common import alert, fail, notify, reply
-from guro_db_backup import backup_file
+from guro_db_backup import backup_verified, gunzip_to, gzip_copy, list_backups, read_summary
 from guro_errors import GameError
 from guro_fmt import SEP, clip, esc, fmt_wait, gshort, money
 import guro_game_cars as car_svc
@@ -142,7 +144,7 @@ ADMIN_HELP = (
     "/givecar ID МОДЕЛЬ · /takecar НОМЕР_АВТО [ID_кому] · /car НОМЕР · /carmodels · /newcar id|Название|класс|редкость|цена|рыночная|скорость|лимит · /carset модель поле значение\n"
     "/eventnew Название|метрика|часы|описание · /eventreward ID места тип значение [кол-во] · /eventstart ID · /eventend ID · /eventcancel ID · /eventlist\n"
     "/newspost Заголовок|Текст · /newshide ID\n"
-    "/backup — прислать копию базы"
+    "/backup — прислать проверенную копию базы · /dbinfo — сведения о базе и копиях · /restoredb — восстановить базу из файла (только владелец)"
 )
 
 
@@ -747,9 +749,19 @@ async def cb_backup(c: CallbackQuery, db):
 
 
 async def _send_backup(bot, chat_id, db):
+    """Проверенная копия, сжатая gzip, уходит в Telegram — это копия вне сервера."""
     with tempfile.TemporaryDirectory() as tmp:
-        path = await asyncio.to_thread(backup_file, db.path, tmp, "manual")
-        await bot.send_document(chat_id, FSInputFile(path), caption="🗄 Копия базы данных GURO BUSINESS. Храни в безопасном месте.")
+        try:
+            path, summary = await asyncio.to_thread(backup_verified, db.path, tmp, "manual")
+        except ValueError as e:
+            await bot.send_message(chat_id, f"⚠️ Копия не прошла проверку: {e}")
+            return
+        gz, sha = await asyncio.to_thread(gzip_copy, path)
+        size_mb = os.path.getsize(gz) / 1024 / 1024
+        if size_mb > 49:
+            await bot.send_message(chat_id, f"⚠️ Копия ({size_mb:.0f} МБ) больше лимита Telegram. Скачай её с сервера.")
+            return
+        await bot.send_document(chat_id, FSInputFile(gz), caption=f"🗄 Копия базы GURO BUSINESS · игроков {summary['players']} · схема v{summary['schema']} · {size_mb:.1f} МБ\nsha256: {sha[:16]}…\nПроверена на целостность. Храни вне сервера.")
 
 
 @router.message(Command("backup"))
@@ -924,3 +936,105 @@ async def cmd_carset(m: Message, db):
         return
     if ok:
         await m.answer("Сохранено.")
+
+
+# ---------- сведения о базе и восстановление (только владелец) ----------
+_RESTORE = {}   # token -> (путь к проверенной копии, id владельца, время)
+_RESTORE_TTL = 600
+
+
+def _owner_only(event) -> bool:
+    return event.from_user is not None and event.from_user.id in perms.OWNERS
+
+
+def _fmt_summary(i) -> str:
+    return f"игроков {i['players']} · денег {gshort(i['money'])} · предприятий {i['businesses']} · автомобилей {i['cars']} · схема v{i['schema']}"
+
+
+@router.message(Command("dbinfo"))
+async def cmd_dbinfo(m: Message, db, settings):
+    if not await _guard(m, db, "backup"):
+        return
+    summary = await asyncio.to_thread(read_summary, db.path)
+    first = db.meta_get("first_boot_at")
+    ext = int(db.meta_get("last_external_backup") or 0)
+    loc = int(db.meta_get("last_local_backup") or 0)
+    local = list_backups(settings.backup_dir)
+    here = os.path.dirname(os.path.abspath(db.path))
+    near_code = any(os.path.exists(os.path.join(here, f)) for f in ("main.py", "guro_app.py"))
+    lines = ["🗄 <b>База данных</b>", f"Файл: <code>{esc(db.path)}</code> · {summary['size'] // 1024} КБ", _fmt_summary(summary),
+             f"Первый запуск этой базы: {_stamp(int(first)) if first else '—'}",
+             f"Локальные копии: {len(local)} (папка <code>{esc(settings.backup_dir)}</code>) · последняя: {_stamp(loc)}",
+             f"Внешняя копия в Telegram: {_stamp(ext) if ext else 'ещё не отправлялась'} (каждые {settings.backup_send_hours} ч)"]
+    if near_code:
+        lines.append("⚠️ Файл базы лежит рядом с кодом. Убедись, что обновление кода с GitHub не очищает эту папку: проверь, что игроки на месте после перезапуска. Локальные копии на том же сервере не защищают от потери диска — храни файлы, которые присылает бот.")
+    if not ext:
+        lines.append("⚠️ Внешних копий ещё нет — нажми /backup и сохрани файл.")
+    await m.answer("\n".join(lines))
+
+
+@router.message(Command("restoredb"))
+async def cmd_restoredb(m: Message, db, settings):
+    if not _owner_only(m):
+        await m.answer("⛔ Восстановление базы доступно только владельцу.")
+        return
+    reply_msg = getattr(m, "reply_to_message", None)
+    doc = getattr(reply_msg, "document", None) or getattr(m, "document", None)
+    if doc is None:
+        await m.answer("Ответь командой /restoredb на файл копии (.db или .db.gz), который присылал бот. Ничего не изменится, пока ты не подтвердишь.")
+        return
+    if getattr(doc, "file_size", 0) and doc.file_size > 20 * 1024 * 1024:
+        await m.answer("Telegram не позволяет боту скачать файл больше 20 МБ. Восстанови копию на сервере командой: python scripts/restore_db.py ФАЙЛ")
+        return
+    work = tempfile.mkdtemp(prefix="guro-restore-")
+    try:
+        dest = os.path.join(work, "upload.bin")
+        await m.bot.download(doc, destination=dest)
+        path = dest
+        if (getattr(doc, "file_name", "") or "").endswith(".gz"):
+            path = await asyncio.to_thread(gunzip_to, dest, os.path.join(work, "upload.db"))
+        info = await asyncio.to_thread(read_summary, path)
+    except Exception as e:
+        shutil.rmtree(work, ignore_errors=True)
+        await m.answer(f"⚠️ Этот файл нельзя использовать: {esc(e)}")
+        return
+    cur = await asyncio.to_thread(read_summary, db.path)
+    token = uuid.uuid4().hex[:12]
+    _RESTORE[token] = (path, m.from_user.id, time.time(), work)
+    kb = InlineKeyboardBuilder()
+    kb.button(text="✅ Восстановить", callback_data=f"dbr:{token}")
+    kb.button(text="↩️ Отмена", callback_data=f"dbx:{token}")
+    kb.adjust(2)
+    await m.answer("⚠️ <b>Восстановление базы</b>\n"
+                   f"В файле: {_fmt_summary(info)}\nСейчас:  {_fmt_summary(cur)}\n{SEP}\n"
+                   "Текущая база перед заменой сохраняется страховочной копией; при ошибке бот вернёт её сам. "
+                   "Игроки, которых нет в файле, пропадут из игры.", reply_markup=kb.as_markup())
+
+
+@router.callback_query(F.data.startswith("dbr:"))
+async def cb_restore(c: CallbackQuery, db, settings):
+    if not _owner_only(c):
+        await alert(c, "⛔ Только владелец")
+        return
+    item = _RESTORE.pop(c.data.split(":", 1)[1], None)
+    if item is None or item[1] != c.from_user.id or time.time() - item[2] > _RESTORE_TTL:
+        await alert(c, "Подтверждение устарело или уже использовано.")
+        return
+    path, _, _, work = item
+    try:
+        info, safety = await asyncio.to_thread(db.restore_from, path, settings.backup_dir)
+    except Exception as e:
+        log.exception("Восстановление базы не удалось")
+        await reply(c, f"⚠️ Восстановление не удалось, прежняя база возвращена: {esc(e)}", _kb([], back=None))
+        return
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    await reply(c, f"✅ База восстановлена: {_fmt_summary(info)}\nСтраховочная копия прежней базы: <code>{esc(safety)}</code>", _kb([], back=None))
+
+
+@router.callback_query(F.data.startswith("dbx:"))
+async def cb_restore_cancel(c: CallbackQuery):
+    item = _RESTORE.pop(c.data.split(":", 1)[1], None)
+    if item:
+        shutil.rmtree(item[3], ignore_errors=True)
+    await reply(c, "Отменено. База не изменялась.", _kb([], back=None))

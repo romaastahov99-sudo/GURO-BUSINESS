@@ -7,8 +7,6 @@ try:  # python-dotenv нужен только для локального зап
 except ImportError:  # pragma: no cover
     load_dotenv = None
 
-_NOT_PERSISTENT_MOUNTS = {"/", "/tmp", "/dev", "/proc", "/sys", "/run"}
-
 
 @dataclass(frozen=True)
 class Settings:
@@ -17,8 +15,8 @@ class Settings:
     db_path: str
     backup_dir: str
     backup_keep: int
-    port: int
-    on_render: bool
+    backup_send_hours: int
+    port: int          # 0 — веб-сервер состояния не запускается
 
 
 def _parse_ids(raw: str) -> frozenset:
@@ -26,17 +24,11 @@ def _parse_ids(raw: str) -> frozenset:
     return frozenset(int(x) for x in cleaned.split(",") if x.strip().isdigit())
 
 
-def is_on_mounted_volume(path: str) -> bool:
-    """True, если файл лежит на смонтированном томе (например, Render Disk)."""
+def _int(name: str, default: int) -> int:
     try:
-        for parent in Path(path).resolve().parents:
-            if str(parent) in _NOT_PERSISTENT_MOUNTS:
-                continue
-            if os.path.ismount(parent):
-                return True
-    except OSError:
-        pass
-    return False
+        return int(os.getenv(name, "") or default)
+    except ValueError:
+        return default
 
 
 def load_settings() -> Settings:
@@ -49,7 +41,7 @@ def load_settings() -> Settings:
         admin_ids=_parse_ids(os.getenv("ADMIN_IDS", "")),
         db_path=db_path,
         backup_dir=backup_dir,
-        backup_keep=int(os.getenv("BACKUP_KEEP", "7") or 7),
-        port=int(os.getenv("PORT", "10000")),
-        on_render=bool(os.getenv("RENDER")),
+        backup_keep=_int("BACKUP_KEEP", 7),
+        backup_send_hours=_int("BACKUP_SEND_HOURS", 24),
+        port=_int("PORT", _int("HEALTH_PORT", 0)),
     )

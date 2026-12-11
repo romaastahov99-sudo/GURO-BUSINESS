@@ -49,6 +49,11 @@ def install() -> bool:
 
     class FakeBot:
         sent = []
+        files = {}
+
+        async def download(self, doc, destination=None, **kw):
+            import shutil as _sh
+            _sh.copyfile(FakeBot.files[doc.file_id], destination)
 
         async def send_message(self, chat_id, text, **kw):
             FakeBot.sent.append((chat_id, text))
@@ -59,8 +64,9 @@ def install() -> bool:
     class Message:
         _ids = iter(range(1, 10 ** 9))
 
-        def __init__(self, text="", user=None, photo=False, reply_to=None, chat_id=1, chat_type="private"):
+        def __init__(self, text="", user=None, photo=False, reply_to=None, chat_id=1, chat_type="private", document=None):
             self.text, self.from_user, self.out = text, user, []
+            self.document = document
             self.bot, self.reply_to_message, self.message_id = FakeBot(), reply_to, next(Message._ids)
             self.chat = types.SimpleNamespace(id=chat_id, type=chat_type)
             self.photo = [types.SimpleNamespace(file_id="FID")] if photo else []
