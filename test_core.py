@@ -20,6 +20,7 @@ from guro_db_migrations import LATEST, MIGRATIONS, get_version, migrate
 from guro_errors import GameError
 from guro_fmt import clip, esc, gshort, money, short
 import guro_game_antifraud as antifraud
+import guro_game_assets as assets
 import guro_game_auction as auction
 import guro_game_cars as cars
 import guro_game_events as events
@@ -46,7 +47,7 @@ import guro_admin_history as history
 import guro_admin_perms as perms
 import guro_admin_service as adm
 import guro_game_economy as economy
-from guro_game_data import BUSINESSES, COOLDOWN, DEPOSIT_KINDS, LOAN_DAYS, LOAN_RATE_PCT, MAX_OPEN_DEPOSITS
+from guro_game_data import ASSET_TYPES, RECIPES, BUSINESSES, COOLDOWN, DEPOSIT_KINDS, LOAN_DAYS, LOAN_RATE_PCT, MAX_OPEN_DEPOSITS
 
 OLD_SCHEMA = MIGRATIONS[0][2]  # точная схема версии 0.3
 
@@ -60,7 +61,9 @@ class Base(unittest.TestCase):
         self.db = Database(self.path)
         self.db.open()
         perms.configure({99})
+        self.db.tx_sync(catalog.seed)
         self.db.tx_sync(cars.seed)
+        self.db.tx_sync(assets.seed)
 
     def tearDown(self):
         self.db.close()
@@ -1635,6 +1638,283 @@ class TestBackupRestoreBoot(Base):
         r = subprocess.run([sys.executable, script, bad, "--db", target], capture_output=True, text=True)
         self.assertEqual(r.returncode, 1)
         self.assertEqual(bk.read_summary(target)["players"], 3)             # неверный файл ничего не меняет
+
+
+class TestAssets(Base):
+    T0 = 8_000_000
+
+    def setUp(self):
+        super().setUp()
+        self.a, self.b, self.c = self.user(1, "A"), self.user(2, "B"), self.user(3, "C")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=5000000000, level=10"))
+
+    def bal(self, u):
+        return self.row(u)["balance"]
+
+    def mint(self, type_id, owner=1, t=None):
+        return self.db.tx_sync(lambda c: assets.mint(c, type_id, owner, "тест", 0, t or self.T0))
+
+    def test_economy_is_sane(self):
+        vals = {r["id"]: r["value"] for r in self.db.read_sync(lambda c: c.execute("SELECT id,value FROM items").fetchall())}
+        for rid, (facs, ins, outs, minutes, name) in RECIPES.items():
+            vin = sum(vals[i] * q for i, q in ins.items())
+            vout = sum(vals[i] * q for i, q in outs.items())
+            cost = max(r[5] for r in ASSET_TYPES if r[0] in facs)
+            self.assertGreater(vout - vin, cost, f"{rid}: запуск убыточен")
+            self.assertGreater(vout, vin * 1.1, f"{rid}: наценка меньше 10%")
+        for tid, name, cat, rarity, price, upkeep, item, milli, income, cap, limit, desc in ASSET_TYPES:
+            if cat == "extractor":
+                profit = milli * vals[item] // 1000 - upkeep
+            elif cat == "income":
+                profit = income - upkeep
+            else:
+                continue
+            self.assertGreater(profit, 0, tid)
+            if price:
+                self.assertTrue(100 < price / profit < 20000, f"{tid}: окупаемость {price / profit:.0f} ч")
+
+    def test_seed_and_products(self):
+        self.db.tx_sync(assets.seed)
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM asset_types").fetchone()[0]), len(ASSET_TYPES))
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT category FROM items WHERE id='bar_gold'").fetchone()[0]), "product")
+
+    def test_buy_first_sale_and_limits(self):
+        before = self.bal(self.a)
+        aid = self.db.tx_sync(assets.buy_new, self.a, "coal_mine")
+        self.assertEqual(self.bal(self.a), before - 300_000)
+        self.assertEqual(self.db.read_sync(assets.get, aid)["serial"], 1)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.buy_new, self.a, "energy_holding")      # не продаётся
+        for _ in range(12):
+            self.mint("gold_field")
+        with self.assertRaises(GameError):
+            self.mint("gold_field")                                      # тринадцатый невозможен
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.buy_new, self.b, "gold_field")
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.db.tx_sync(lambda c: c.execute("UPDATE asset_types SET minted=3 WHERE id='gold_field'"))
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.db.tx_sync(lambda c: c.execute("DELETE FROM assets WHERE id=?", (aid,)))
+        self.assertTrue(any("больше нет" in n["title"] for n in self.db.read_sync(news.latest, "record")[0]))
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_race_last_copy_unique_asset(self):
+        ok, barrier = [], threading.Barrier(10)
+
+        def w(i):
+            barrier.wait()
+            try:
+                ok.append(self.db.tx_sync(assets.mint, "energy_holding", [1, 2, 3][i % 3], "гонка"))
+            except GameError:
+                pass
+        ts = [threading.Thread(target=w, args=(i,)) for i in range(10)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(len(ok), 1)
+
+    def test_extractor_accrual_cap_upkeep_and_levels(self):
+        aid = self.mint("coal_mine")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.collect, self.a, aid, self.T0 + 5)     # пока нечего
+        before = self.bal(self.a)
+        p = self.db.tx_sync(assets.collect, self.a, aid, self.T0 + 5 * 3600)
+        self.assertEqual((p["units"], p["upkeep"]), (500, 500))
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.a, "res_coal"), 500)
+        self.assertEqual(self.bal(self.a), before - 500)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.collect, self.a, aid, self.T0 + 5 * 3600)   # повторно — пусто
+        p = self.db.tx_sync(assets.collect, self.a, aid, self.T0 + 5 * 3600 + 30 * 3600)   # ёмкость 24 ч
+        self.assertEqual(p["units"], 2400)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.collect, self.b, aid, self.T0 + 99 * 3600)  # чужой
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=10 WHERE user_id=?", (self.a,)))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.collect, self.a, aid, self.T0 + 200 * 3600)  # не хватает на содержание
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.a, "res_coal"), 2900)
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=5000000000 WHERE user_id=?", (self.a,)))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.upgrade, self.a, aid, self.T0 + 200 * 3600)  # сначала собрать
+        self.db.tx_sync(assets.collect, self.a, aid, self.T0 + 200 * 3600)
+        self.assertEqual(self.db.tx_sync(assets.upgrade, self.a, aid, self.T0 + 200 * 3600), 2)
+        self.assertEqual(self.db.tx_sync(assets.collect, self.a, aid, self.T0 + 201 * 3600)["units"], 125)   # +25%
+
+    def test_income_asset(self):
+        aid = self.mint("port")
+        before = self.bal(self.a)
+        p = self.db.tx_sync(assets.collect, self.a, aid, self.T0 + 2 * 3600)
+        self.assertEqual((p["money"], p["upkeep"]), (120_000, 10_000))
+        self.assertEqual(self.bal(self.a), before + 110_000)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_factory_production_chain(self):
+        f = self.mint("foundry")
+        wk = self.mint("workshop")
+        self.db.tx_sync(inventory.add_item, self.a, "res_iron", 100)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.start_job, self.a, f, "parts", 3, self.T0)       # не хватает угля: ничего не списалось
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.a, "res_iron"), 100)
+        self.db.tx_sync(inventory.add_item, self.a, "res_coal", 100)
+        money0 = self.bal(self.a)
+        jid = self.db.tx_sync(assets.start_job, self.a, f, "parts", 2, self.T0)
+        self.assertEqual((self.db.read_sync(inventory.amount_of, self.a, "res_iron"), self.db.read_sync(inventory.amount_of, self.a, "res_coal")), (0, 60))
+        self.assertEqual(self.bal(self.a), money0 - 200)
+        job = self.db.read_sync(lambda c: c.execute("SELECT * FROM production_jobs WHERE id=?", (jid,)).fetchone())
+        self.assertEqual(job["finish_at"] - job["started_at"], 20 * 60)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.start_job, self.a, f, "parts", 1, self.T0)       # линия одна
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.start_job, self.a, wk, "parts", 1, self.T0)      # мастерская не льёт детали
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.start_job, self.a, wk, "нет", 1, self.T0)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.collect_jobs, self.a, f, self.T0 + 60)           # ещё не готово
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.upgrade, self.a, f, self.T0 + 60)                # идёт производство
+        out = self.db.tx_sync(assets.collect_jobs, self.a, f, self.T0 + 20 * 60)
+        self.assertEqual(out, [("parts_metal", 40)])
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.collect_jobs, self.a, f, self.T0 + 99999)        # повторно не выдаётся
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.a, "parts_metal"), 40)
+        total, sold = self.db.tx_sync(inventory.sell_goods, self.a)
+        self.assertEqual(total, 40 * 75)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(inventory.sell_goods, self.a)
+        # улучшение: больше линий и быстрее
+        self.db.tx_sync(assets.upgrade, self.a, f, self.T0 + 99999)
+        self.db.tx_sync(inventory.add_item, self.a, "res_coal", 100)
+        self.db.tx_sync(inventory.add_item, self.a, "res_iron", 100)
+        j1 = self.db.tx_sync(assets.start_job, self.a, f, "parts", 1, self.T0 + 100000)
+        j2 = self.db.tx_sync(assets.start_job, self.a, f, "fuel", 1, self.T0 + 100000)
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT finish_at-started_at FROM production_jobs WHERE id=?", (j1,)).fetchone()[0]), 600 * 100 // 110)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.start_job, self.a, f, "fuel", 1, self.T0 + 100000)   # 2 линии заняты
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_gold_chain_to_jewelry(self):
+        sm, jw = self.mint("smelter"), self.mint("jeweler")
+        self.db.tx_sync(inventory.add_item, self.a, "res_gold", 30)
+        self.db.tx_sync(inventory.add_item, self.a, "res_diamond", 10)
+        self.db.tx_sync(assets.start_job, self.a, sm, "gold_bar", 1, self.T0)
+        self.db.tx_sync(assets.collect_jobs, self.a, sm, self.T0 + 1200)
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.a, "bar_gold"), 10)
+        self.db.tx_sync(assets.start_job, self.a, jw, "jewelry", 1, self.T0 + 2000)
+        self.db.tx_sync(assets.collect_jobs, self.a, jw, self.T0 + 2000 + 1800)
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.a, "jewelry_diamond"), 10)
+        self.assertEqual(self.db.tx_sync(inventory.sell_goods, self.a)[0], 10 * 700)
+
+    def test_market_listing_fee_locks_and_cancel(self):
+        aid = self.mint("iron_quarry", t=1000)
+        lid = self.db.tx_sync(assets.list_asset, self.a, aid, 1_000_000, 1000)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.collect, self.a, aid, 1000 + 3600)              # занят
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.transfer, self.a, self.b, aid, 1000)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.buy_listing, self.a, lid)
+        sa, sb = self.bal(self.a), self.bal(self.b)
+        a2, row = self.db.tx_sync(assets.buy_listing, self.b, lid)
+        self.assertEqual((self.bal(self.b), self.bal(self.a)), (sb - 1_000_000, sa + 970_000))
+        self.assertEqual((a2["owner_id"], a2["status"]), (self.b, "owned"))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.buy_listing, self.c, lid)
+        aid2 = self.mint("coal_mine", t=1000)
+        lid2 = self.db.tx_sync(assets.list_asset, self.a, aid2, 5, 1000)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.cancel_listing, self.b, lid2)
+        self.db.tx_sync(assets.cancel_listing, self.a, lid2)
+        self.assertEqual(self.db.read_sync(assets.get, aid2)["status"], "owned")
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_cannot_sell_with_pending_or_jobs(self):
+        aid = self.mint("coal_mine", t=self.T0)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.list_asset, self.a, aid, 100, self.T0 + 7200)       # накоплено — сначала собрать
+        f = self.mint("workshop")
+        self.db.tx_sync(inventory.add_item, self.a, "res_coal", 100)
+        self.db.tx_sync(assets.start_job, self.a, f, "fuel", 1, self.T0)
+        for fn in (lambda c: assets.list_asset(c, self.a, f, 10, self.T0), lambda c: assets.transfer(c, self.a, self.b, f, self.T0), lambda c: auction.create_asset(c, self.a, f, 10, 24, None, None, '', self.T0)):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(fn)
+
+    def test_race_double_buy_listing(self):
+        aid = self.mint("iron_quarry", t=1000)
+        lid = self.db.tx_sync(assets.list_asset, self.a, aid, 100_000, 1000)
+        ok, barrier = [], threading.Barrier(10)
+
+        def w(i):
+            barrier.wait()
+            try:
+                self.db.tx_sync(assets.buy_listing, [self.b, self.c][i % 2], lid)
+                ok.append(1)
+            except GameError:
+                pass
+        ts = [threading.Thread(target=w, args=(i,)) for i in range(10)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(len(ok), 1)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_mega_auction_for_assets(self):
+        aid = self.mint("port", t=self.T0)
+        lot = self.db.tx_sync(lambda c: auction.create_asset(c, self.a, aid, 100_000_000, 72, 900_000_000, 300_000_000, "порт", self.T0))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.list_asset, self.a, aid, 5, self.T0)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(lambda c: auction.create_asset(c, self.a, aid, 1, 24, None, None, "", self.T0))
+        row = self.db.read_sync(auction.get, lot)
+        self.assertEqual((row["kind"], row["item_name"], row["asset_serial"], row["asset_limit"], row["category"]), ("asset", "Международный порт", 1, 4, "asset"))
+        self.assertEqual(self.db.read_sync(auction.categories, self.T0 + 2), ["asset"])
+        self.db.tx_sync(auction.bid, self.b, lot, 100_000_000, self.T0 + 10)
+        self.db.tx_sync(auction.bid, self.c, lot, 350_000_000, self.T0 + 20)
+        self.db.tx_sync(auction.settle_due, self.T0 + 72 * 3600)
+        a = self.db.read_sync(assets.get, aid)
+        self.assertEqual((a["owner_id"], a["status"], a["serial"]), (self.c, "owned", 1))
+        self.assertEqual(self.db.read_sync(assets.history, aid)[0]["kind"], "auction")
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT minted FROM asset_types WHERE id='port'").fetchone()[0]), 1)   # копий не создано
+        # резерв не достигнут — возврат; снятие админом — возврат
+        aid2 = self.mint("port", t=self.T0)
+        lot2 = self.db.tx_sync(lambda c: auction.create_asset(c, self.a, aid2, 1000, 24, None, 900_000, "", self.T0))
+        self.db.tx_sync(auction.bid, self.b, lot2, 5000, self.T0 + 5)
+        self.db.tx_sync(auction.settle_due, self.T0 + 24 * 3600)
+        self.assertEqual(self.db.read_sync(assets.get, aid2)["owner_id"], self.a)
+        aid3 = self.mint("airport", t=self.T0)
+        lot3 = self.db.tx_sync(lambda c: auction.create_asset(c, self.a, aid3, 1000, 24, None, None, "", self.T0))
+        self.db.tx_sync(adm.auction_cancel, 99, lot3, "тест", None, self.T0 + 5)
+        self.assertEqual(self.db.read_sync(assets.get, aid3)["status"], "owned")
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_admin_tools(self):
+        a = self.db.tx_sync(adm.asset_give, 99, self.b, "Международный порт", "приз")
+        self.assertEqual((a["type_name"], a["owner_id"], a["serial"]), ("Международный порт", self.b, 1))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.asset_give, 50, self.b, "port")                   # без прав
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.asset_give, 99, self.b, "нет")
+        t = self.db.tx_sync(adm.asset_take, 99, a["id"], self.c, "нарушение")
+        self.assertEqual(t["owner_id"], self.c)
+        self.db.tx_sync(adm.asset_type_create, 99, "gem_palace", "Дворец GURO", "legendary", 1000, 10, 500, 2)
+        self.db.tx_sync(adm.asset_type_edit, 99, "gem_palace", "limit_total", "3")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.asset_type_edit, 99, "port", "limit_total", "0")  # ниже выпущенного
+        self.db.tx_sync(adm.asset_type_edit, 99, "gem_palace", "enabled", "0")
+        with self.assertRaises(GameError):
+            self.mint("gem_palace")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.asset_type_edit, 99, "port", "цвет", "1")
+        f = self.mint("workshop")
+        self.db.tx_sync(inventory.add_item, self.a, "res_coal", 100)
+        self.db.tx_sync(assets.start_job, self.a, f, "fuel", 1, self.T0)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.asset_take, 99, f)                                 # идёт производство
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_portfolio_and_registry(self):
+        self.mint("port")
+        self.mint("coal_mine")
+        self.assertEqual(self.db.read_sync(assets.portfolio_value, self.a), 500_300_000)
+        reg = dict((t["id"], o) for t, o in self.db.read_sync(assets.registry))
+        self.assertEqual(len(reg["port"]), 1)
+        self.assertNotIn("coal_mine", reg)
+        rows, total = self.db.read_sync(assets.shop_page, "all", 0, 20)
+        self.assertEqual(total, len(ASSET_TYPES) - 1)                              # без энергохолдинга
 
 
 class TestFmt(unittest.TestCase):

@@ -32,7 +32,7 @@ from aiogram import types as T  # noqa: E402
 Database = _m("db.connection").Database
 migrate = _m("db.migrations").migrate
 players = _m("game.players")
-HANDLER_NAMES = ["admin", "events", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
+HANDLER_NAMES = ["admin", "assets", "events", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
 ROUTERS = [_m("bot.handlers." + n).router for n in HANDLER_NAMES]
 BAD_NAME = "<b>Хакер</b> & Ко"
 
@@ -68,7 +68,9 @@ class Base(unittest.TestCase):
         Settings.backup_dir = os.path.join(self.tmp.name, "bk")
         self.user = FakeUser(1)
         self.db.tx_sync(players.ensure_user, 1, "u", BAD_NAME)
+        self.db.tx_sync(_m("game.catalog").seed)
         self.db.tx_sync(_m("game.cars").seed)
+        self.db.tx_sync(_m("game.assets").seed)
         self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=200000 WHERE user_id=1"))
 
     def tearDown(self):
@@ -135,7 +137,7 @@ class TestHandlers(Base):
             markup = [o[2] for o in m.out if o[2]]
             for kb in markup:
                 for b in kb:
-                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:", "carbuyok:", "carsellok:", "carlbuyok:", "carlc:")):
+                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:", "carbuyok:", "carsellok:", "carlbuyok:", "carlc:", "astbuyok:", "astuok:", "astsellok:", "astlbuyok:", "astlc:", "astj:", "astc:", "astjc:", "sellgoods")):
                         queue.append(b["callback_data"])
         self.assertGreater(len(seen), 15)
 
@@ -702,6 +704,105 @@ class TestHandlers(Base):
         c = T.CallbackQuery(token, stranger, T.Message("", stranger))
         call(self.handler("callback", token), c, db=self.db, settings=Settings)
         self.assertTrue(c.alerts[0][1])                                # чужой не может подтвердить
+
+    # ---------- активы и производство ----------
+    def test_assets_shop_buy_collect_upgrade(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000 WHERE user_id=1"))
+        self.assertIn("Активы GURO", texts(self.msg("assets")))
+        c, m = self.cb("astsh:all:0")
+        self.assertIn("Магазин активов", texts(m))
+        self.assertTrue(any("Угольный разрез" in b["text"] for o in m.out for b in (o[2] or [])))
+        for data in ("astsh:extractor:0", "astt:gold_field", "astt:energy_holding", "asthelp", "astreg", "astls", "astmk:all:0", "astm:0"):
+            c, m = self.cb(data)
+            self.assertFalse(c.alerts and c.alerts[0][1], data)
+        self.assertIn("Подтверди", texts(self.cb("astbuy:coal_mine")[1]))
+        c, m = self.cb("astbuyok:coal_mine")
+        self.assertIn("Покупка завершена", texts(m))
+        self.assertIn("Накоплено", texts(m))
+        c, m = self.cb("astbuyok:energy_holding")
+        self.assertTrue(c.alerts[0][1])
+        self.db.tx_sync(lambda c: c.execute("UPDATE assets SET last_claim=last_claim-18000 WHERE id=1"))
+        c, m = self.cb("astc:1")
+        self.assertIn("Собрано", c.alerts[0][0])
+        self.assertEqual(self.db.read_sync(_m("game.inventory").amount_of, 1, "res_coal"), 500)
+        c, m = self.cb("astc:1")
+        self.assertTrue(c.alerts[0][1])
+        self.assertIn("Улучшить", texts(self.cb("astu:1")[1]))
+        c, m = self.cb("astuok:1")
+        self.assertIn("ур. 2/10", texts(m))
+        self.assertIn("Угольный разрез", texts(self.msg("asset", "1")))
+
+    def test_assets_factory_flow_and_goods(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000 WHERE user_id=1"))
+        self.cb("astbuyok:workshop")
+        self.db.tx_sync(_m("game.inventory").add_item, 1, "res_coal", 200)
+        c, m = self.cb("asta:1")
+        self.assertIn("Линии: 0/1", texts(m))
+        self.assertIn("Промышленное топливо", texts(self.cb("astrc:1:fuel")[1]))
+        c, m = self.cb("astj:1:fuel:1")
+        self.assertIn("Промышленное топливо ×1", texts(m))
+        c, m = self.cb("astj:1:fuel:1")
+        self.assertTrue(c.alerts[0][1])                                     # линия занята
+        c, m = self.cb("astjc:1")
+        self.assertTrue(c.alerts[0][1])                                     # ещё не готово
+        self.db.tx_sync(lambda c: c.execute("UPDATE production_jobs SET finish_at=0"))
+        c, m = self.cb("astjc:1")
+        self.assertIn("Получено", c.alerts[0][0])
+        self.assertEqual(self.db.read_sync(_m("game.inventory").amount_of, 1, "fuel_industrial"), 40)
+        self.assertIn("Товары проданы", texts(self.msg("sellgoods")))
+        self.assertIn("Нечего продавать", texts(self.msg("sellgoods")))
+
+    def test_assets_market_auction_transfer_between_players(self):
+        bob = self._second()
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=2000000000"))
+        self.cb("astbuyok:iron_quarry")
+        c, m = self.cb("astsell:1:100")
+        self.assertIn("Выставить на рынок", texts(m))
+        self.assertIn("Объявление #1", texts(self.cb("astsellok:1:100")[1]))
+        self.user = bob
+        c, m = self.cb("astl:1")
+        self.assertIn("Купить", " ".join(b["text"] for o in m.out for b in (o[2] or [])))
+        self.assertIn("Покупка завершена", texts(self.cb("astlbuyok:1")[1]))
+        c, m = self.cb("astlbuyok:1")
+        self.assertTrue(c.alerts[0][1])
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT owner_id FROM assets WHERE id=1").fetchone()[0]), 2)
+        self.assertIn("Формат", texts(self.msg("astsell")))
+        self.db.tx_sync(lambda c: c.execute("UPDATE assets SET last_claim=strftime('%s','now')"))
+        self.assertIn("Лот #1", texts(self.msg("astaucnew", "1 10m 24 выкуп=50m резерв=20m")))
+        c, m = self.cb("auc:1")
+        self.assertIn("Резервная", texts(m))
+        self.cb("aucl:asset:end:0")
+        self.assertIn("занят", texts(self.msg("sendasset", "1 1")).lower())
+
+    def test_assets_admin_commands_and_limits(self):
+        self._second()
+        self.assertIn("Выдан", texts(self.msg("giveasset", "2 energy_holding приз")))
+        self.assertIn("полностью выпущена", texts(self.msg("giveasset", "1 energy_holding")))
+        self.assertIn("energy_holding", texts(self.msg("assettypes")))
+        self.assertIn("Тип актива создан", texts(self.msg("newasset", "gem_palace|Дворец GURO|legendary|1000000|1000|50000|2")))
+        self.assertIn("Сохранено", texts(self.msg("assetset", "gem_palace price 2000000")))
+        self.assertIn("теперь у игрока", texts(self.msg("takeasset", "1 1 проверка")))
+        self.assertIn("Энергетический холдинг", texts(self.cb("astreg")[1]))
+        self.user = FakeUser(7)
+        self.db.tx_sync(players.ensure_user, 7, "z", "Z")
+        self.assertIn("Недостаточно прав", texts(self.msg("giveasset", "7 coal_mine")))
+
+    def test_asset_screens_fit_limits_and_images_exist(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000, first_name=? WHERE user_id=1", ("<" * 64,)))
+        self.cb("astbuyok:jeweler")
+        self.msg("giveasset", "1 port")
+        for data in ("asta:1", "asta:2", "astt:jeweler", "astreg", "astm:0", "astrc:1:jewelry"):
+            c, m = self.cb(data)
+            for o in m.out:
+                if o[0] in ("photo", "editmedia"):
+                    self.assertLessEqual(len(o[1]), 1024, data)
+                elif o[0] != "delete":
+                    self.assertLessEqual(len(str(o[1])), 4096, data)
+        media = _m("bot.media")
+        types = self.db.read_sync(lambda c: c.execute("SELECT id FROM asset_types").fetchall())
+        for r in types:
+            self.assertIsNotNone(media._find(f"asset_{r['id']}"), r["id"])
+        self.assertIsNotNone(media._find("assets"))
 
     def test_admin_only_for_admins(self):
         self.user = FakeUser(5)
