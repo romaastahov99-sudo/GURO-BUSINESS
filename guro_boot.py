@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import guro_admin_perms as perms
 from guro_db_package import Database
 from guro_db_migrations import migrate
+import guro_game_assets as assets
 import guro_game_cars as cars
 import guro_game_catalog as catalog
 
@@ -32,6 +33,7 @@ def prepare(settings) -> tuple:
     perms.configure(settings.admin_ids)
     db.tx_sync(catalog.seed)
     db.tx_sync(cars.seed)
+    db.tx_sync(assets.seed)
     players = db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM users").fetchone()[0])
     marker = db.meta_get("first_boot_at")
     fresh = marker is None and not existed

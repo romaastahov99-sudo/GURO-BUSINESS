@@ -13,6 +13,10 @@ SEED_ITEMS = [
     ("res_iron", "Железо", "ore", "common", 20, "Основа металлургии и производства деталей."),
     ("res_gold", "Золото", "ore", "rare", 75, "Благородный металл: ценится на рынке."),
     ("res_diamond", "Алмаз", "ore", "epic", 250, "Редкий драгоценный камень."),
+    ("parts_metal", "Металлические детали", "product", "uncommon", 75, "Продукция литейного производства."),
+    ("fuel_industrial", "Промышленное топливо", "product", "common", 25, "Топливо для промышленности."),
+    ("bar_gold", "Золотой слиток", "product", "rare", 270, "Слиток из переплавленного золота."),
+    ("jewelry_diamond", "Ювелирное изделие", "product", "epic", 700, "Огранённый алмаз в золотой оправе."),
 ]
 BUSINESSES = {
     "Ларёк": {"price": 1500, "income": 180, "level": 1},
@@ -68,10 +72,10 @@ ROLES = ("owner", "chief", "admin", "moderator")
 ROLE_TITLES = {"owner": "Владелец", "chief": "Главный администратор", "admin": "Администратор", "moderator": "Модератор"}
 PERMS = {
     "owner": {"*"},
-    "chief": {"event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
+    "chief": {"asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
               "penalty.ban", "penalty.freeze", "catalog.edit", "settings.edit", "snapshot", "reset", "flags",
               "stats", "integrity", "backup", "adminlog", "errors"},
-    "admin": {"event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
+    "admin": {"asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
               "penalty.freeze", "snapshot", "flags", "stats", "integrity", "adminlog", "errors"},
     "moderator": {"player.view", "history.view", "penalty.warn", "penalty.ban", "penalty.freeze", "flags", "stats"},
 }
@@ -147,3 +151,30 @@ NEWS_RECORD_MIN = 1_000_000          # сделка на аукционе от �
 NEWS_PAGE = 6
 HOF_MILLIONAIRE = 1_000_000
 HOF_BILLIONAIRE = 1_000_000_000
+
+# --- Активы, производство (этап 7) ---
+ASSET_FEE_PCT = 3
+ASSET_MAX_LISTINGS = 5
+ASSET_MAX_LEVEL = 10
+# id, название, категория, редкость, цена первой продажи, содержание (G в час; для заводов — G за запуск), предмет добычи,
+# выработка (тысячных долей предмета в час на 1 уровне), доход G/час, ёмкость (часов накопления), лимит серии, описание
+ASSET_TYPES = [
+    ("coal_mine", "Угольный разрез", "extractor", "common", 300_000, 100, "res_coal", 100_000, 0, 24, None, "Добывает уголь, пока ты занят другими делами."),
+    ("iron_quarry", "Железный карьер", "extractor", "common", 600_000, 150, "res_iron", 40_000, 0, 24, None, "Стабильная добыча железа."),
+    ("workshop", "Мастерская", "factory", "common", 250_000, 50, None, 0, 0, 24, None, "Простое производство: топливо."),
+    ("foundry", "Литейный завод", "factory", "uncommon", 1_500_000, 100, None, 0, 0, 24, None, "Металлические детали и топливо."),
+    ("smelter", "Золотоплавильня", "factory", "rare", 2_500_000, 250, None, 0, 0, 24, None, "Переплавка золота в слитки."),
+    ("jeweler", "Ювелирное производство", "factory", "epic", 8_000_000, 600, None, 0, 0, 24, None, "Ювелирные изделия из алмазов и золота."),
+    ("gold_field", "Золотое месторождение", "extractor", "rare", 4_000_000, 500, "res_gold", 60_000, 0, 24, 12, "Ограниченная серия: всего 12 на сервере."),
+    ("diamond_mine", "Алмазный рудник", "extractor", "epic", 6_000_000, 800, "res_diamond", 12_000, 0, 24, 7, "Ограниченная серия: всего 7 на сервере."),
+    ("port", "Международный порт", "income", "legendary", 500_000_000, 5_000, None, 0, 60_000, 24, 4, "Ограниченная серия: всего 4 порта."),
+    ("airport", "Крупный аэропорт", "income", "mythic", 1_500_000_000, 12_000, None, 0, 150_000, 24, 3, "Ограниченная серия: всего 3 аэропорта."),
+    ("energy_holding", "Энергетический холдинг GURO", "income", "secret", 0, 30_000, None, 0, 400_000, 24, 1, "Единственный в мире. Выдаётся только особым решением."),
+]
+# id: (названия заводов, вход, выход, минут на 1 запуск)
+RECIPES = {
+    "parts": (("foundry",), {"res_iron": 50, "res_coal": 20}, {"parts_metal": 20}, 10, "Металлические детали"),
+    "fuel": (("workshop", "foundry"), {"res_coal": 100}, {"fuel_industrial": 40}, 10, "Промышленное топливо"),
+    "gold_bar": (("smelter",), {"res_gold": 30}, {"bar_gold": 10}, 20, "Золотой слиток"),
+    "jewelry": (("jeweler",), {"res_diamond": 10, "bar_gold": 10}, {"jewelry_diamond": 10}, 30, "Ювелирное изделие"),
+}

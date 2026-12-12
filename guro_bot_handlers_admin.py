@@ -18,6 +18,7 @@ from guro_bot_common import alert, fail, notify, reply
 from guro_db_backup import backup_verified, gunzip_to, gzip_copy, list_backups, read_summary
 from guro_errors import GameError
 from guro_fmt import SEP, clip, esc, fmt_wait, gshort, money
+import guro_game_assets as asset_svc
 import guro_game_cars as car_svc
 import guro_game_catalog as catalog
 import guro_game_economy as economy
@@ -144,6 +145,7 @@ ADMIN_HELP = (
     "/givecar ID МОДЕЛЬ · /takecar НОМЕР_АВТО [ID_кому] · /car НОМЕР · /carmodels · /newcar id|Название|класс|редкость|цена|рыночная|скорость|лимит · /carset модель поле значение\n"
     "/eventnew Название|метрика|часы|описание · /eventreward ID места тип значение [кол-во] · /eventstart ID · /eventend ID · /eventcancel ID · /eventlist\n"
     "/newspost Заголовок|Текст · /newshide ID\n"
+    "/giveasset ID ТИП · /takeasset НОМЕР [ID_кому] · /assettypes · /newasset id|Название|редкость|цена|содержание|доход_в_час|лимит · /assetset ТИП поле значение\n"
     "/backup — прислать проверенную копию базы · /dbinfo — сведения о базе и копиях · /restoredb — восстановить базу из файла (только владелец)"
 )
 
@@ -1038,3 +1040,68 @@ async def cb_restore_cancel(c: CallbackQuery):
     if item:
         shutil.rmtree(item[3], ignore_errors=True)
     await reply(c, "Отменено. База не изменялась.", _kb([], back=None))
+
+
+# ---------- активы (админ) ----------
+@router.message(Command("giveasset"))
+async def cmd_giveasset(m: Message, db):
+    p = _args(m)
+    target = _int(p[0]) if p else None
+    if target is None or len(p) < 2:
+        await m.answer("Формат: /giveasset ID ТИП [причина]. Типы: /assettypes")
+        return
+    a = await _run(m, db, service.asset_give, m.from_user.id, target, p[1], _reason(p, 2))
+    if a:
+        await m.answer(f"🏭 Выдан «{esc(a['type_name'])}» #{a['id']} (серия {a['serial']}" + (f"/{a['limit_total']}" if a["limit_total"] else "") + f") игроку {target}.")
+        await notify(m.bot, [(target, f"🎁 Вам выдан актив «{a['type_name']}» #{a['id']}!")])
+
+
+@router.message(Command("takeasset"))
+async def cmd_takeasset(m: Message, db):
+    p = _args(m)
+    aid = _int(p[0]) if p else None
+    if aid is None:
+        await m.answer("Формат: /takeasset НОМЕР [ID_кому] [причина] — экземпляр не удаляется, а передаётся")
+        return
+    to = _int(p[1]) if len(p) > 1 else None
+    a = await _run(m, db, service.asset_take, m.from_user.id, aid, to, _reason(p, 2 if to else 1))
+    if a:
+        await m.answer(f"Актив #{a['id']} теперь у игрока {a['owner_id']}.")
+
+
+@router.message(Command("assettypes"))
+async def cmd_assettypes(m: Message, db):
+    if not await _guard(m, db, "asset.edit"):
+        return
+    rows = await db.read(lambda c: c.execute("SELECT * FROM asset_types ORDER BY price").fetchall())
+    await m.answer("🏭 <b>Типы активов</b>\n" + "\n".join(
+        f"<code>{esc(r['id'])}</code> {esc(r['name'])} · {esc(r['category'])} · {esc(r['rarity'])} · "
+        f"{'∞' if r['limit_total'] is None else str(r['minted']) + '/' + str(r['limit_total'])}{'' if r['enabled'] else ' ⛔'}" for r in rows))
+
+
+@router.message(Command("newasset"))
+async def cmd_newasset(m: Message, db):
+    parts = [x.strip() for x in (m.text or "").partition(" ")[2].split("|")]
+    nums = [_int(parts[i]) for i in (3, 4, 5)] if len(parts) >= 6 else []
+    if len(parts) < 6 or None in nums:
+        await m.answer("Формат (доходный актив): /newasset id|Название|редкость|цена|содержание_в_час|доход_в_час|лимит(0=без)")
+        return
+    limit = _int(parts[6]) if len(parts) > 6 and _int(parts[6]) else None
+    ok = await _run(m, db, lambda conn, a, *x: service.asset_type_create(conn, a, *x) or True, m.from_user.id, parts[0], parts[1], parts[2], nums[0], nums[1], nums[2], limit)
+    if ok:
+        await m.answer("Тип актива создан.")
+
+
+@router.message(Command("assetset"))
+async def cmd_assetset(m: Message, db):
+    p = _args(m)
+    if len(p) < 3:
+        await m.answer("Формат: /assetset тип поле значение (лимит нельзя сделать меньше выпущенного)")
+        return
+    try:
+        ok = await _run(m, db, lambda conn, a, i, f, v: service.asset_type_edit(conn, a, i, f, v) or True, m.from_user.id, p[0], p[1], " ".join(p[2:]))
+    except ValueError:
+        await m.answer("Некорректное значение.")
+        return
+    if ok:
+        await m.answer("Сохранено.")

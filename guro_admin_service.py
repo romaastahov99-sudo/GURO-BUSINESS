@@ -4,6 +4,7 @@ import json
 from guro_errors import GameError
 from guro_fmt import money
 import guro_game_antifraud as antifraud
+import guro_game_assets as assets
 import guro_game_auction as auction
 import guro_game_cars as cars
 import guro_game_catalog as catalog
@@ -370,6 +371,70 @@ def news_hide(conn, admin_id, news_id, visible=False):
         raise GameError("Новость не найдена.")
     news.set_visible(conn, news_id, visible)
     log(conn, admin_id, role, "news_show" if visible else "news_hide", None, f"news:{news_id}", None, None)
+
+
+# ---------- активы ----------
+def asset_give(conn, admin_id, target, token, reason="—"):
+    role = perms.require(conn, admin_id, "asset.edit")
+    t = assets.find_type(conn, token)
+    if t is None:
+        raise GameError("Тип актива не найден. Список: /assettypes")
+    aid = assets.mint(conn, t["id"], target, f"Админ {admin_id}: {reason}")
+    log(conn, admin_id, role, "asset_give", target, f"asset:{aid}", None, t["id"], reason)
+    return assets.get(conn, aid)
+
+
+def asset_take(conn, admin_id, asset_id, to_id=None, reason="—"):
+    """Изъять актив у владельца (передать to_id или администратору). Экземпляр не удаляется."""
+    role = perms.require(conn, admin_id, "asset.edit")
+    a = assets.get(conn, asset_id)
+    if a is None:
+        raise GameError("Актив не найден.")
+    if a["status"] != "owned":
+        raise GameError("Актив занят (объявление/аукцион). Сначала снимите лот.")
+    if conn.execute("SELECT 1 FROM production_jobs WHERE asset_id=? AND status IN ('running','done')", (asset_id,)).fetchone():
+        raise GameError("На заводе идёт производство или лежит неполученная продукция.")
+    dest = to_id or admin_id
+    conn.execute("UPDATE assets SET owner_id=?, acquired_at=?, last_claim=? WHERE id=?", (dest, now(), now(), asset_id))
+    assets._log(conn, asset_id, a["owner_id"], dest, "admin", 0, reason)
+    log(conn, admin_id, role, "asset_take", a["owner_id"], f"asset:{asset_id}", a["owner_id"], dest, reason)
+    return assets.get(conn, asset_id)
+
+
+def asset_type_create(conn, admin_id, type_id, name, rarity, price, upkeep, income, limit):
+    role = perms.require(conn, admin_id, "asset.edit")
+    assets.create_income_type(conn, type_id, name, rarity, price, upkeep, income, limit)
+    log(conn, admin_id, role, "asset_type_create", None, type_id, None, f"{name} лимит={limit}")
+
+
+def asset_type_edit(conn, admin_id, type_id, field, raw):
+    role = perms.require(conn, admin_id, "asset.edit")
+    t = assets.atype(conn, type_id)
+    if t is None:
+        raise GameError("Тип актива не найден.")
+    ints = ("price", "upkeep", "income_per_hour", "output_milli", "capacity_hours", "purchasable", "tradable", "enabled")
+    if field == "limit_total":
+        value = int(raw)
+        if value < t["minted"]:
+            raise GameError(f"Лимит не может быть меньше уже выпущенного ({t['minted']}).")
+    elif field in ints:
+        value = int(raw)
+        if value < 0 or (field == "capacity_hours" and value == 0):
+            raise GameError("Некорректное значение.")
+    elif field in ("name", "description"):
+        value = raw
+    else:
+        raise GameError("Поле: price, upkeep, income_per_hour, output_milli, capacity_hours, purchasable, tradable, enabled, limit_total, name, description")
+    conn.execute(f"UPDATE asset_types SET {field}=? WHERE id=?", (value, type_id))
+    log(conn, admin_id, role, "asset_type_edit", None, f"{type_id}.{field}", t[field], value)
+
+
+def asset_info(conn, admin_id, asset_id):
+    perms.require(conn, admin_id, "asset.edit")
+    a = assets.get(conn, asset_id)
+    if a is None:
+        raise GameError("Актив не найден.")
+    return a, assets.history(conn, asset_id, 10)
 
 
 # ---------- роли ----------

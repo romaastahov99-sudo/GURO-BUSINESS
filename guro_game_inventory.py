@@ -58,20 +58,29 @@ def list_items(conn, uid: int):
 
 def sell_ores(conn, uid: int, events=None):
     """Продаёт всю руду по цене из каталога. Возвращает (итого, [(название, кол-во, сумма), ...])."""
+    return _sell(conn, uid, "ore", "sell_ores", "Нечего продавать — в инвентаре нет руды.", events)
+
+
+def sell_goods(conn, uid: int, events=None):
+    """Продаёт всю готовую продукцию (категория product) по цене из каталога."""
+    return _sell(conn, uid, "product", "sell_goods", "Нечего продавать — нет готовой продукции.", events)
+
+
+def _sell(conn, uid, category, reason, empty_msg, events):
     sold, total = [], 0
     op = new_op_id()
     rows = conn.execute(
         "SELECT i.item, i.amount, c.name, c.value FROM inventory i JOIN items c ON c.id=i.item "
-        "WHERE i.user_id=? AND i.amount>0 AND c.category='ore' AND c.sellable=1 AND c.value>0",
-        (uid,),
+        "WHERE i.user_id=? AND i.amount>0 AND c.category=? AND c.sellable=1 AND c.value>0",
+        (uid, category),
     ).fetchall()
     for r in rows:
-        take_item(conn, uid, r["item"], r["amount"], "sell_ores", None, op)
+        take_item(conn, uid, r["item"], r["amount"], reason, None, op)
         sold.append((r["name"], r["amount"], r["amount"] * r["value"]))
         total += r["amount"] * r["value"]
     if total <= 0:
-        raise GameError("Нечего продавать — в инвентаре нет руды.")
-    add_money(conn, uid, total, "sell_ores")
+        raise GameError(empty_msg)
+    add_money(conn, uid, total, reason)
     counters.bump(conn, uid, "ore_sold_value", total)
     progression.add_xp(conn, uid, XP_SELL, events)
     return total, sold

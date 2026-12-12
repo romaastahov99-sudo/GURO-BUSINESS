@@ -435,6 +435,85 @@ V9_META = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
+V10_ASSETS = """
+CREATE TABLE IF NOT EXISTS asset_types(
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    rarity TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    image TEXT,
+    price INTEGER NOT NULL DEFAULT 0 CHECK(price >= 0),
+    upkeep INTEGER NOT NULL DEFAULT 0 CHECK(upkeep >= 0),
+    output_item TEXT,
+    output_milli INTEGER NOT NULL DEFAULT 0,
+    income_per_hour INTEGER NOT NULL DEFAULT 0,
+    capacity_hours INTEGER NOT NULL DEFAULT 24,
+    limit_total INTEGER,
+    minted INTEGER NOT NULL DEFAULT 0,
+    purchasable INTEGER NOT NULL DEFAULT 1,
+    tradable INTEGER NOT NULL DEFAULT 1,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    CHECK(limit_total IS NULL OR minted <= limit_total)
+);
+CREATE TABLE IF NOT EXISTS assets(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    type_id TEXT NOT NULL,
+    serial INTEGER NOT NULL,
+    owner_id INTEGER NOT NULL,
+    level INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'owned',
+    last_claim INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    acquired_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(type_id, serial)
+);
+CREATE INDEX IF NOT EXISTS idx_assets_owner ON assets(owner_id, status);
+CREATE TABLE IF NOT EXISTS asset_history(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id INTEGER NOT NULL,
+    from_id INTEGER,
+    to_id INTEGER,
+    kind TEXT NOT NULL,
+    price INTEGER NOT NULL DEFAULT 0,
+    note TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assethist_asset ON asset_history(asset_id, id);
+CREATE TABLE IF NOT EXISTS asset_listings(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id INTEGER NOT NULL,
+    seller_id INTEGER NOT NULL,
+    price INTEGER NOT NULL CHECK(price > 0),
+    status TEXT NOT NULL DEFAULT 'active',
+    buyer_id INTEGER,
+    fee INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    closed_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_asset_listing_active ON asset_listings(asset_id) WHERE status = 'active';
+CREATE TABLE IF NOT EXISTS production_jobs(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    recipe TEXT NOT NULL,
+    runs INTEGER NOT NULL CHECK(runs > 0),
+    started_at INTEGER NOT NULL,
+    finish_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    collected_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_asset ON production_jobs(asset_id, status);
+ALTER TABLE auctions ADD COLUMN asset_id INTEGER;
+CREATE TRIGGER IF NOT EXISTS trg_assethist_ro_upd BEFORE UPDATE ON asset_history BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_assethist_ro_del BEFORE DELETE ON asset_history BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_assets_no_del BEFORE DELETE ON assets BEGIN SELECT RAISE(ABORT,'assets_are_never_deleted'); END;
+CREATE TRIGGER IF NOT EXISTS trg_atypes_minted_never_down BEFORE UPDATE OF minted ON asset_types
+WHEN NEW.minted < OLD.minted BEGIN SELECT RAISE(ABORT,'minted_never_decreases'); END;
+"""
+
 MIGRATIONS = [
     (1, "baseline_v0_3", V1_BASELINE),
     (2, "ledger_indexes_guards", V2_LEDGER_GUARDS),
@@ -445,6 +524,7 @@ MIGRATIONS = [
     (7, "cars", V7_CARS),
     (8, "events_news_hall", V8_EVENTS),
     (9, "meta", V9_META),
+    (10, "assets_production", V10_ASSETS),
 ]
 LATEST = MIGRATIONS[-1][0]
 

@@ -19,7 +19,7 @@ def seed(conn) -> None:
         conn.execute(
             "INSERT OR IGNORE INTO items(id,name,category,rarity,description,value,source,created_at) "
             "VALUES(?,?,?,?,?,?,?,?)",
-            (item_id, name, category, rarity, desc, value, "Шахта", now()),
+            (item_id, name, category, rarity, desc, value, "Производство" if category == "product" else "Шахта", now()),
         )
 
 
