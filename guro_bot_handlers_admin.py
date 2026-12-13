@@ -146,6 +146,7 @@ ADMIN_HELP = (
     "/eventnew Название|метрика|часы|описание · /eventreward ID места тип значение [кол-во] · /eventstart ID · /eventend ID · /eventcancel ID · /eventlist\n"
     "/newspost Заголовок|Текст · /newshide ID\n"
     "/giveasset ID ТИП · /takeasset НОМЕР [ID_кому] · /assettypes · /newasset id|Название|редкость|цена|содержание|доход_в_час|лимит · /assetset ТИП поле значение\n"
+    "/mkcancel НОМЕР [причина] — снять предложение энергорынка\n"
     "/backup — прислать проверенную копию базы · /dbinfo — сведения о базе и копиях · /restoredb — восстановить базу из файла (только владелец)"
 )
 

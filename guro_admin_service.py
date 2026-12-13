@@ -11,6 +11,7 @@ import guro_game_catalog as catalog
 import guro_game_events as events
 import guro_game_inventory as inventory
 import guro_game_levels as levels
+import guro_game_market as market
 import guro_game_news as news
 import guro_game_penalties as penalties
 import guro_game_settings as settings
@@ -435,6 +436,16 @@ def asset_info(conn, admin_id, asset_id):
     if a is None:
         raise GameError("Актив не найден.")
     return a, assets.history(conn, asset_id, 10)
+
+
+# ---------- рынок товаров ----------
+def market_cancel(conn, admin_id, offer_id, reason="—", notes=None):
+    role = perms.require(conn, admin_id, "market.edit")
+    o = market.cancel(conn, None, offer_id, forced=True)
+    log(conn, admin_id, role, "market_cancel", o["seller_id"], f"offer:{offer_id}", f"{o['qty_left']} шт.", "снято", reason)
+    if notes is not None:
+        notes.append((o["seller_id"], f"❌ Ваше предложение #{offer_id} ({o['item_name']}) снято администрацией. Причина: {reason}. Остаток возвращён."))
+    return o
 
 
 # ---------- роли ----------

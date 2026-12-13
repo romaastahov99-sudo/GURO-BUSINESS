@@ -514,6 +514,47 @@ CREATE TRIGGER IF NOT EXISTS trg_atypes_minted_never_down BEFORE UPDATE OF minte
 WHEN NEW.minted < OLD.minted BEGIN SELECT RAISE(ABORT,'minted_never_decreases'); END;
 """
 
+V11_ENERGY = """
+CREATE TABLE IF NOT EXISTS market_offers(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    seller_id INTEGER NOT NULL,
+    item_id TEXT NOT NULL,
+    qty_total INTEGER NOT NULL CHECK(qty_total > 0),
+    qty_left INTEGER NOT NULL CHECK(qty_left >= 0),
+    price_unit INTEGER NOT NULL CHECK(price_unit > 0),
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at INTEGER NOT NULL,
+    closed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_offers_item ON market_offers(item_id, status, price_unit);
+CREATE INDEX IF NOT EXISTS idx_offers_seller ON market_offers(seller_id, status);
+CREATE TABLE IF NOT EXISTS market_trades(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    offer_id INTEGER NOT NULL,
+    item_id TEXT NOT NULL,
+    seller_id INTEGER NOT NULL,
+    buyer_id INTEGER NOT NULL,
+    qty INTEGER NOT NULL CHECK(qty > 0),
+    price_unit INTEGER NOT NULL,
+    fee INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_trades_item ON market_trades(item_id, id);
+CREATE TABLE IF NOT EXISTS production_log(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    item_id TEXT NOT NULL,
+    qty INTEGER NOT NULL CHECK(qty > 0),
+    asset_id INTEGER,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_prodlog_item ON production_log(item_id, created_at);
+CREATE TRIGGER IF NOT EXISTS trg_trades_ro_upd BEFORE UPDATE ON market_trades BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_trades_ro_del BEFORE DELETE ON market_trades BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_prodlog_ro_upd BEFORE UPDATE ON production_log BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_prodlog_ro_del BEFORE DELETE ON production_log BEGIN SELECT RAISE(ABORT,'append_only'); END;
+"""
+
 MIGRATIONS = [
     (1, "baseline_v0_3", V1_BASELINE),
     (2, "ledger_indexes_guards", V2_LEDGER_GUARDS),
@@ -525,6 +566,7 @@ MIGRATIONS = [
     (8, "events_news_hall", V8_EVENTS),
     (9, "meta", V9_META),
     (10, "assets_production", V10_ASSETS),
+    (11, "energy_market", V11_ENERGY),
 ]
 LATEST = MIGRATIONS[-1][0]
 

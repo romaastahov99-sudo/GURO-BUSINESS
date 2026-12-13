@@ -6,6 +6,7 @@ import guro_game_hall as hall
 import guro_game_inventory as inventory
 import guro_game_news as news
 from guro_game_data import ASSET_FEE_PCT, ASSET_MAX_LEVEL, ASSET_MAX_LISTINGS, ASSET_TYPES, PAGE_SIZE, RECIPES
+from guro_game_data import ENERGY_TYPE_IDS
 from guro_game_economy import add_money, now, require_user, spend_money
 
 _ASSET = ("SELECT a.*, t.name AS type_name, t.category AS category, t.rarity AS rarity, t.limit_total AS limit_total, t.tradable AS tradable, "
@@ -42,6 +43,11 @@ def history(conn, asset_id: int, limit: int = 8):
     return conn.execute(
         "SELECT h.*, f.first_name AS from_name, t.first_name AS to_name FROM asset_history h LEFT JOIN users f ON f.user_id=h.from_id "
         "LEFT JOIN users t ON t.user_id=h.to_id WHERE h.asset_id=? ORDER BY h.id DESC LIMIT ?", (asset_id, limit)).fetchall()
+
+
+def _plog(conn, uid, item, qty, asset_id, t):
+    if qty > 0:
+        conn.execute("INSERT INTO production_log(user_id,item_id,qty,asset_id,created_at) VALUES(?,?,?,?,?)", (uid, item, qty, asset_id, t))
 
 
 def _log(conn, asset_id, from_id, to_id, kind, price=0, note=None):
@@ -93,7 +99,10 @@ def mint(conn, type_id: str, owner_id: int, source: str, price: int = 0, t=None)
 def shop_page(conn, category="all", page=0, size=PAGE_SIZE):
     where = ["t.purchasable=1", "t.enabled=1", "(t.limit_total IS NULL OR t.minted<t.limit_total)"]
     args = []
-    if category != "all":
+    if category == "energy":
+        where.append("t.id IN (" + ",".join("?" * len(ENERGY_TYPE_IDS)) + ")")
+        args.extend(ENERGY_TYPE_IDS)
+    elif category != "all":
         where.append("t.category=?")
         args.append(category)
     cond = " AND ".join(where)
@@ -158,6 +167,7 @@ def collect(conn, uid: int, asset_id: int, t=None) -> dict:
             spend_money(conn, uid, p["upkeep"], f"asset_upkeep:{asset_id}")
         inventory.add_item(conn, uid, a["output_item"], p["units"], f"asset_output:{asset_id}")
         counters.bump(conn, uid, f"asset_out:{a['output_item']}", p["units"])
+        _plog(conn, uid, a["output_item"], p["units"], asset_id, t)
     else:
         add_money(conn, uid, p["money"], f"asset_income:{asset_id}")
         if p["upkeep"]:
@@ -234,7 +244,11 @@ def collect_jobs(conn, uid: int, asset_id: int, t=None) -> list:
         if conn.execute("UPDATE production_jobs SET status='collected', collected_at=? WHERE id=? AND status='running'", (t, j["id"])).rowcount != 1:
             continue
         for item, qty in RECIPES[j["recipe"]][2].items():
-            inventory.add_item(conn, uid, item, qty * j["runs"], f"production_output:{asset_id}")
+            if item == "G":                                     # розничная выручка АЗС
+                add_money(conn, uid, qty * j["runs"], f"production_revenue:{asset_id}")
+            else:
+                inventory.add_item(conn, uid, item, qty * j["runs"], f"production_output:{asset_id}")
+                _plog(conn, uid, item, qty * j["runs"], asset_id, t)
             out.append((item, qty * j["runs"]))
     if not out:
         raise GameError("Готовой продукции пока нет.")

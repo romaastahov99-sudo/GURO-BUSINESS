@@ -17,6 +17,12 @@ SEED_ITEMS = [
     ("fuel_industrial", "Промышленное топливо", "product", "common", 25, "Топливо для промышленности."),
     ("bar_gold", "Золотой слиток", "product", "rare", 270, "Слиток из переплавленного золота."),
     ("jewelry_diamond", "Ювелирное изделие", "product", "epic", 700, "Огранённый алмаз в золотой оправе."),
+    ("crude_oil", "Нефть", "product", "common", 40, "Сырьё для НПЗ."),
+    ("gasoline", "Бензин", "product", "common", 90, "Топливо для АЗС."),
+    ("diesel", "Дизель", "product", "common", 92, "Дизельное топливо."),
+    ("jet_fuel", "Авиационное топливо", "product", "uncommon", 130, "Для аэропортов и авиации."),
+    ("fuel_oil", "Мазут", "product", "common", 65, "Тяжёлое топливо для промышленности."),
+    ("electricity", "Электроэнергия", "product", "common", 15, "Игровой товар: 1 единица = 1 МВт·ч."),
 ]
 BUSINESSES = {
     "Ларёк": {"price": 1500, "income": 180, "level": 1},
@@ -72,10 +78,10 @@ ROLES = ("owner", "chief", "admin", "moderator")
 ROLE_TITLES = {"owner": "Владелец", "chief": "Главный администратор", "admin": "Администратор", "moderator": "Модератор"}
 PERMS = {
     "owner": {"*"},
-    "chief": {"asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
+    "chief": {"market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
               "penalty.ban", "penalty.freeze", "catalog.edit", "settings.edit", "snapshot", "reset", "flags",
               "stats", "integrity", "backup", "adminlog", "errors"},
-    "admin": {"asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
+    "admin": {"market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
               "penalty.freeze", "snapshot", "flags", "stats", "integrity", "adminlog", "errors"},
     "moderator": {"player.view", "history.view", "penalty.warn", "penalty.ban", "penalty.freeze", "flags", "stats"},
 }
@@ -170,11 +176,43 @@ ASSET_TYPES = [
     ("port", "Международный порт", "income", "legendary", 500_000_000, 5_000, None, 0, 60_000, 24, 4, "Ограниченная серия: всего 4 порта."),
     ("airport", "Крупный аэропорт", "income", "mythic", 1_500_000_000, 12_000, None, 0, 150_000, 24, 3, "Ограниченная серия: всего 3 аэропорта."),
     ("energy_holding", "Энергетический холдинг GURO", "income", "secret", 0, 30_000, None, 0, 400_000, 24, 1, "Единственный в мире. Выдаётся только особым решением."),
+    # --- GURO ENERGY: нефть ---
+    ("oil_rig_small", "Небольшая нефтяная вышка", "extractor", "common", 2_000_000, 300, "crude_oil", 30_000, 0, 24, 50, "Серия: 50 вышек на сервере."),
+    ("oil_rig_industrial", "Промышленная нефтяная вышка", "extractor", "uncommon", 8_000_000, 800, "crude_oil", 80_000, 0, 24, 25, "Серия: 25 вышек."),
+    ("oil_platform", "Крупная нефтяная платформа", "extractor", "rare", 30_000_000, 2_500, "crude_oil", 250_000, 0, 24, 10, "Серия: 10 платформ."),
+    ("oil_offshore", "Морская нефтяная платформа", "extractor", "epic", 120_000_000, 8_000, "crude_oil", 800_000, 0, 24, 5, "Серия: 5 морских платформ."),
+    ("oil_complex", "Сверхкрупный нефтяной комплекс", "extractor", "legendary", 600_000_000, 30_000, "crude_oil", 3_000_000, 0, 24, 2, "Серия: 2 комплекса на весь сервер."),
+    # --- переработка и розница ---
+    ("refinery_small", "Небольшой НПЗ", "factory", "uncommon", 5_000_000, 200, None, 0, 0, 24, None, "Бензин и дизель из нефти."),
+    ("refinery_big", "Крупный НПЗ", "factory", "epic", 40_000_000, 400, None, 0, 0, 24, 5, "Серия: 5 заводов. Все виды топлива."),
+    ("gas_small", "АЗС", "factory", "common", 800_000, 50, None, 0, 0, 24, None, "Продаёт бензин и дизель покупателям."),
+    ("gas_network", "Региональная сеть АЗС", "factory", "rare", 30_000_000, 200, None, 0, 0, 24, 6, "Серия: 6 сетей. Продаёт все виды топлива."),
+    # --- электроэнергетика ---
+    ("power_solar", "Солнечная электростанция", "extractor", "common", 1_500_000, 150, "electricity", 100_000, 0, 24, None, "Чистая энергия без ограничений серии."),
+    ("power_wind", "Ветровая электростанция", "extractor", "uncommon", 2_500_000, 250, "electricity", 130_000, 0, 24, None, "Ветряки на побережье."),
+    ("power_thermal", "Тепловая электростанция", "extractor", "uncommon", 3_000_000, 600, "electricity", 220_000, 0, 24, None, "Надёжная выработка."),
+    ("power_hydro", "Гидроэлектростанция", "extractor", "rare", 25_000_000, 4_000, "electricity", 1_000_000, 0, 24, 6, "Серия: 6 ГЭС."),
+    ("power_nuclear", "Атомная электростанция", "extractor", "epic", 150_000_000, 20_000, "electricity", 6_000_000, 0, 24, 3, "Серия: 3 АЭС (игровая категория)."),
 ]
+ENERGY_TYPE_IDS = ("oil_rig_small", "oil_rig_industrial", "oil_platform", "oil_offshore", "oil_complex", "refinery_small", "refinery_big", "gas_small",
+                   "gas_network", "power_solar", "power_wind", "power_thermal", "power_hydro", "power_nuclear", "energy_holding")
+ENERGY_ITEMS = ("crude_oil", "gasoline", "diesel", "jet_fuel", "fuel_oil", "electricity")
+MARKET_FEE_PCT = 2
+MARKET_MAX_OFFERS = 10
+MARKET_PAGE = 6
+SHARE_DAYS = 7
 # id: (названия заводов, вход, выход, минут на 1 запуск)
 RECIPES = {
     "parts": (("foundry",), {"res_iron": 50, "res_coal": 20}, {"parts_metal": 20}, 10, "Металлические детали"),
     "fuel": (("workshop", "foundry"), {"res_coal": 100}, {"fuel_industrial": 40}, 10, "Промышленное топливо"),
     "gold_bar": (("smelter",), {"res_gold": 30}, {"bar_gold": 10}, 20, "Золотой слиток"),
     "jewelry": (("jeweler",), {"res_diamond": 10, "bar_gold": 10}, {"jewelry_diamond": 10}, 30, "Ювелирное изделие"),
+    "gasoline": (("refinery_small", "refinery_big"), {"crude_oil": 100}, {"gasoline": 50}, 15, "Бензин"),
+    "diesel": (("refinery_small", "refinery_big"), {"crude_oil": 100}, {"diesel": 50}, 15, "Дизельное топливо"),
+    "jet_fuel": (("refinery_big",), {"crude_oil": 100}, {"jet_fuel": 40}, 20, "Авиационное топливо"),
+    "fuel_oil": (("refinery_big",), {"crude_oil": 100}, {"fuel_oil": 70}, 15, "Мазут"),
+    "retail_gasoline": (("gas_small", "gas_network"), {"gasoline": 100}, {"G": 10_100}, 10, "Розница: бензин"),
+    "retail_diesel": (("gas_small", "gas_network"), {"diesel": 100}, {"G": 10_300}, 10, "Розница: дизель"),
+    "retail_jet": (("gas_network",), {"jet_fuel": 100}, {"G": 14_600}, 10, "Розница: авиатопливо"),
+    "retail_fuel_oil": (("gas_network",), {"fuel_oil": 100}, {"G": 7_300}, 10, "Розница: мазут"),
 }
