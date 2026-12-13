@@ -22,6 +22,7 @@ from guro_fmt import clip, esc, gshort, money, short
 import guro_game_antifraud as antifraud
 import guro_game_assets as assets
 import guro_game_auction as auction
+import guro_game_market as market
 import guro_game_cars as cars
 import guro_game_events as events
 import guro_game_hall as hall
@@ -1656,6 +1657,7 @@ class TestAssets(Base):
 
     def test_economy_is_sane(self):
         vals = {r["id"]: r["value"] for r in self.db.read_sync(lambda c: c.execute("SELECT id,value FROM items").fetchall())}
+        vals["G"] = 1                                                       # розничная выручка АЗС в G
         for rid, (facs, ins, outs, minutes, name) in RECIPES.items():
             vin = sum(vals[i] * q for i, q in ins.items())
             vout = sum(vals[i] * q for i, q in outs.items())
@@ -1915,6 +1917,177 @@ class TestAssets(Base):
         self.assertNotIn("coal_mine", reg)
         rows, total = self.db.read_sync(assets.shop_page, "all", 0, 20)
         self.assertEqual(total, len(ASSET_TYPES) - 1)                              # без энергохолдинга
+
+
+class TestEnergy(Base):
+    T0 = 9_000_000
+
+    def setUp(self):
+        super().setUp()
+        self.a, self.b, self.c = self.user(1, "A"), self.user(2, "B"), self.user(3, "C")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=9000000000, level=10"))
+
+    def bal(self, u):
+        return self.row(u)["balance"]
+
+    def mint(self, tid, owner=1):
+        return self.db.tx_sync(lambda c: assets.mint(c, tid, owner, "тест", 0, self.T0))
+
+    def test_catalog_and_limits(self):
+        for item in ("crude_oil", "gasoline", "diesel", "jet_fuel", "fuel_oil", "electricity"):
+            self.assertIsNotNone(self.db.read_sync(catalog.get, item), item)
+        limits = {r["id"]: r["limit_total"] for r in self.db.read_sync(lambda c: c.execute("SELECT id,limit_total FROM asset_types").fetchall())}
+        self.assertEqual([limits[k] for k in ("oil_rig_small", "oil_rig_industrial", "oil_platform", "oil_offshore", "oil_complex")], [50, 25, 10, 5, 2])
+        for _ in range(2):
+            self.mint("oil_complex")
+        with self.assertRaises(GameError):
+            self.mint("oil_complex")
+        names = {r["id"] for r in self.db.read_sync(assets.shop_page, "energy", 0, 50)[0]}
+        self.assertIn("oil_rig_small", names)
+        self.assertNotIn("coal_mine", names)
+        self.assertNotIn("energy_holding", names)
+
+    def test_full_chain_oil_to_retail_money(self):
+        rig, ref, gas = self.mint("oil_rig_industrial"), self.mint("refinery_small"), self.mint("gas_small")
+        p = self.db.tx_sync(assets.collect, self.a, rig, self.T0 + 10 * 3600)
+        self.assertEqual(p["units"], 800)                                                  # 80/ч × 10 ч
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.start_job, self.a, ref, "jet_fuel", 1, self.T0 + 40000)   # малый НПЗ не умеет
+        self.db.tx_sync(assets.start_job, self.a, ref, "gasoline", 1, self.T0 + 40000)
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.a, "crude_oil"), 700)
+        self.db.tx_sync(assets.collect_jobs, self.a, ref, self.T0 + 40000 + 900)
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.a, "gasoline"), 50)
+        self.db.tx_sync(inventory.add_item, self.a, "gasoline", 50)
+        before = self.bal(self.a)
+        self.db.tx_sync(assets.start_job, self.a, gas, "retail_gasoline", 1, self.T0 + 50000)
+        self.assertEqual(self.bal(self.a), before - 50)                                    # стоимость запуска
+        out = self.db.tx_sync(assets.collect_jobs, self.a, gas, self.T0 + 50000 + 600)
+        self.assertEqual(out, [("G", 10_100)])
+        self.assertEqual(self.bal(self.a), before - 50 + 10_100)
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.a, "gasoline"), 0)
+        reason = self.db.read_sync(lambda c: c.execute("SELECT reason FROM ledger ORDER BY id DESC LIMIT 1").fetchone()[0])
+        self.assertTrue(reason.startswith("production_revenue"))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.start_job, self.a, gas, "retail_jet", 1, self.T0 + 99999)  # обычная АЗС без авиатоплива
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_big_refinery_all_fuels_and_power_electricity(self):
+        big, pw = self.mint("refinery_big"), self.mint("power_thermal")
+        self.db.tx_sync(inventory.add_item, self.a, "crude_oil", 400)
+        self.db.tx_sync(assets.upgrade, self.a, big, self.T0)
+        self.db.tx_sync(assets.upgrade, self.a, big, self.T0)
+        self.assertEqual(self.db.read_sync(assets.get, big)["level"], 3)                  # 3 линии
+        for rec in ("gasoline", "diesel", "jet_fuel"):
+            self.db.tx_sync(assets.start_job, self.a, big, rec, 1, self.T0)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(assets.start_job, self.a, big, "fuel_oil", 1, self.T0)        # линии заняты (нефти хватило бы)
+        self.db.tx_sync(assets.collect_jobs, self.a, big, self.T0 + 3600)
+        self.assertEqual([self.db.read_sync(inventory.amount_of, self.a, i) for i in ("gasoline", "diesel", "jet_fuel")], [50, 50, 40])
+        p = self.db.tx_sync(assets.collect, self.a, pw, self.T0 + 5 * 3600)
+        self.assertEqual(p["units"], 1100)                                                 # 220/ч × 5 ч
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.a, "electricity"), 1100)
+
+    def test_market_escrow_partial_buy_fee_and_cancel(self):
+        self.db.tx_sync(inventory.add_item, self.a, "gasoline", 1000)
+        oid = self.db.tx_sync(market.create_offer, self.a, "Бензин", 500, 95, 1000)
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.a, "gasoline"), 500)    # в эскроу
+        with self.assertRaises(GameError):
+            self.db.tx_sync(market.create_offer, self.a, "gasoline", 900, 95)                # нет столько
+        with self.assertRaises(GameError):
+            self.db.tx_sync(market.buy, self.a, oid, 1)                                      # у себя
+        with self.assertRaises(GameError):
+            self.db.tx_sync(market.buy, self.b, oid, 501)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(market.buy, self.b, oid, 0)
+        sa, sb = self.bal(self.a), self.bal(self.b)
+        o, cost, fee = self.db.tx_sync(market.buy, self.b, oid, 100, 1010)
+        self.assertEqual((cost, fee), (9500, 190))
+        self.assertEqual((self.bal(self.b), self.bal(self.a)), (sb - 9500, sa + 9310))
+        self.assertEqual((o["qty_left"], o["status"]), (400, "active"))
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.b, "gasoline"), 100)
+        self.db.tx_sync(market.buy, self.c, oid, 400, 1020)
+        self.assertEqual(self.db.read_sync(market.get, oid)["status"], "sold")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(market.buy, self.b, oid, 1)
+        # снятие возвращает остаток
+        o2 = self.db.tx_sync(market.create_offer, self.a, "gasoline", 300, 100, 2000)
+        self.db.tx_sync(market.buy, self.b, o2, 50, 2001)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(market.cancel, self.b, o2)
+        self.db.tx_sync(market.cancel, self.a, o2)
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.a, "gasoline"), 200 + 250)       # 1000 − 500 − 300 + вернувшиеся 250
+        with self.assertRaises(GameError):
+            self.db.tx_sync(market.cancel, self.a, o2)
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.db.tx_sync(lambda c: c.execute("DELETE FROM market_trades"))
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_market_stats_sort_and_limits(self):
+        self.db.tx_sync(inventory.add_item, self.a, "diesel", 1000)
+        o1 = self.db.tx_sync(market.create_offer, self.a, "diesel", 100, 90, 100)
+        o2 = self.db.tx_sync(market.create_offer, self.a, "diesel", 100, 80, 101)
+        rows, total = self.db.read_sync(market.offers_page, "diesel", "price", 0, 6)
+        self.assertEqual(([r["id"] for r in rows], total), ([o2, o1], 2))
+        self.db.tx_sync(market.buy, self.b, o2, 10, 1000)
+        st = self.db.read_sync(market.price_stats, "diesel", 1000)
+        self.assertEqual((st["ask"], st["last"], st["volume"], st["avg"]), (80, 80, 10, 80))
+        self.assertEqual(self.db.read_sync(market.trades, "diesel")[0]["qty"], 10)
+        self.db.tx_sync(adm.item_edit, 99, "jet_fuel", "tradable", "0")
+        self.db.tx_sync(inventory.add_item, self.a, "jet_fuel", 5)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(market.create_offer, self.a, "jet_fuel", 5, 100)
+        for i in range(8):
+            self.db.tx_sync(market.create_offer, self.a, "diesel", 1, 100 + i)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(market.create_offer, self.a, "diesel", 1, 100)               # лимит предложений
+
+    def test_race_many_buyers_never_oversell(self):
+        self.db.tx_sync(inventory.add_item, self.a, "gasoline", 5)
+        oid = self.db.tx_sync(market.create_offer, self.a, "gasoline", 5, 100, 10)
+        ok, barrier = [], threading.Barrier(12)
+
+        def w(i):
+            barrier.wait()
+            try:
+                self.db.tx_sync(market.buy, [self.b, self.c][i % 2], oid, 1, 11)
+                ok.append(1)
+            except GameError:
+                pass
+        ts = [threading.Thread(target=w, args=(i,)) for i in range(12)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(len(ok), 5)
+        total = self.db.read_sync(inventory.amount_of, self.b, "gasoline") + self.db.read_sync(inventory.amount_of, self.c, "gasoline")
+        self.assertEqual(total, 5)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_shares_count_only_real_production_not_trades(self):
+        rig_a, rig_b = self.mint("oil_rig_small", 1), self.mint("oil_rig_small", 2)
+        self.db.tx_sync(assets.collect, self.a, rig_a, self.T0 + 10 * 3600)                # 300
+        self.db.tx_sync(assets.collect, self.b, rig_b, self.T0 + 20 * 3600)                # 600
+        t = self.T0 + 21 * 3600
+        total, top = self.db.read_sync(market.shares, "crude_oil", 7, t)
+        self.assertEqual(total, 900)
+        self.assertEqual([(u, q, pct) for u, n, q, pct in top], [(2, 600, 66.6), (1, 300, 33.3)])
+        # сделки между игроками долю не меняют
+        oid = self.db.tx_sync(market.create_offer, self.b, "crude_oil", 600, 40, t)
+        self.db.tx_sync(market.buy, self.a, oid, 600, t)
+        self.assertEqual(self.db.read_sync(market.shares, "crude_oil", 7, t)[1][0][2], 600)
+        self.assertEqual(self.db.read_sync(market.shares, "crude_oil", 7, t + 8 * 86400), (0, []))   # окно 7 дней
+        ov = self.db.read_sync(market.energy_overview, 1)
+        self.assertEqual(ov["count"], 1)
+
+    def test_admin_market_cancel(self):
+        self.db.tx_sync(inventory.add_item, self.a, "gasoline", 50)
+        oid = self.db.tx_sync(market.create_offer, self.a, "gasoline", 50, 100, 10)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.market_cancel, 50, oid, "x")                                # у модератора нет права
+        notes = []
+        self.db.tx_sync(adm.market_cancel, 99, oid, "подозрительная цена", notes)
+        self.assertEqual(self.db.read_sync(inventory.amount_of, self.a, "gasoline"), 50)
+        self.assertEqual(len(notes), 1)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.market_cancel, 99, oid, "ещё раз")
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT action FROM admin_log ORDER BY id DESC LIMIT 1").fetchone()[0]), "market_cancel")
 
 
 class TestFmt(unittest.TestCase):

@@ -32,7 +32,7 @@ from aiogram import types as T  # noqa: E402
 Database = _m("db.connection").Database
 migrate = _m("db.migrations").migrate
 players = _m("game.players")
-HANDLER_NAMES = ["admin", "assets", "events", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
+HANDLER_NAMES = ["admin", "energy", "assets", "events", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
 ROUTERS = [_m("bot.handlers." + n).router for n in HANDLER_NAMES]
 BAD_NAME = "<b>Хакер</b> & Ко"
 
@@ -137,7 +137,7 @@ class TestHandlers(Base):
             markup = [o[2] for o in m.out if o[2]]
             for kb in markup:
                 for b in kb:
-                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:", "carbuyok:", "carsellok:", "carlbuyok:", "carlc:", "astbuyok:", "astuok:", "astsellok:", "astlbuyok:", "astlc:", "astj:", "astc:", "astjc:", "sellgoods")):
+                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:", "carbuyok:", "carsellok:", "carlbuyok:", "carlc:", "astbuyok:", "astuok:", "astsellok:", "astlbuyok:", "astlc:", "astj:", "astc:", "astjc:", "sellgoods", "mkbuyok:", "mkc:")):
                         queue.append(b["callback_data"])
         self.assertGreater(len(seen), 15)
 
@@ -803,6 +803,61 @@ class TestHandlers(Base):
         for r in types:
             self.assertIsNotNone(media._find(f"asset_{r['id']}"), r["id"])
         self.assertIsNotNone(media._find("assets"))
+
+    # ---------- GURO ENERGY ----------
+    def test_energy_hub_market_flow(self):
+        bob = self._second()
+        inv = _m("game.inventory")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000"))
+        self.db.tx_sync(inv.add_item, 1, "gasoline", 300)
+        self.assertIn("GURO ENERGY", texts(self.msg("energy")))
+        for data in ("eng", "enghelp", "engsh", "mk:all:price:0", "mk:gasoline:new:0", "mkm", "mkh:gasoline", "astsh:energy:0"):
+            c, m = self.cb(data)
+            self.assertFalse(c.alerts and c.alerts[0][1], data)
+        self.assertIn("Энергорынок", texts(self.msg("market")))
+        self.assertIn("Предложение #1", texts(self.msg("mksell", "Бензин 200 95")))
+        self.assertIn("Формат", texts(self.msg("mksell", "Бензин")))
+        self.assertIn("Нажми, чтобы открыть", texts(self.cb("mkm")[1]))
+        self.user = bob
+        c, m = self.cb("mko:1")
+        self.assertIn("осталось <b>200</b>", texts(m))
+        self.assertIn("Подтверди", texts(self.cb("mkbuy:1:10")[1]))
+        c, m = self.cb("mkbuyok:1:10")
+        self.assertIn("Куплено 10 шт.", texts(m))
+        self.assertEqual(inv.amount_of(self.db._conn, 2, "gasoline"), 10)
+        self.assertIn("Куплено", texts(self.msg("mkbuy", "1 5")))
+        c, m = self.cb("mkbuyok:1:9999")
+        self.assertTrue(c.alerts[0][1])
+        self.assertIn("История сделок", texts(self.cb("mkh:gasoline")[1]))
+        self.user = FakeUser(1)
+        c, m = self.cb("mkc:1")
+        self.assertIn("снято", c.alerts[0][0].lower())
+        self.assertEqual(inv.amount_of(self.db._conn, 1, "gasoline"), 300 - 15)
+        self.assertIn("Доли рынка", texts(self.cb("engsh")[1]))
+
+    def test_energy_shares_screen_and_admin_cancel(self):
+        self._second()
+        inv = _m("game.inventory")
+        self.db.tx_sync(inv.add_item, 1, "diesel", 40)
+        self.msg("mksell", "Дизель 40 100")
+        self.assertIn("снято", texts(self.msg("mkcancel", "1 проверка")))
+        self.assertEqual(inv.amount_of(self.db._conn, 1, "diesel"), 40)
+        self.user = FakeUser(9)
+        self.db.tx_sync(players.ensure_user, 9, "x", "Икс")
+        self.assertIn("Недостаточно прав", texts(self.msg("mkcancel", "1")))
+
+    def test_energy_screens_fit_limits_and_images(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET first_name=? WHERE user_id=1", ("<" * 64,)))
+        for data in ("eng", "enghelp", "engsh", "mk:all:price:0"):
+            c, m = self.cb(data)
+            for o in m.out:
+                if o[0] in ("photo", "editmedia"):
+                    self.assertLessEqual(len(o[1]), 1024, data)
+                elif o[0] != "delete":
+                    self.assertLessEqual(len(str(o[1])), 4096, data)
+        media = _m("bot.media")
+        for key in ("energy", "market"):
+            self.assertIsNotNone(media._find(key), key)
 
     def test_admin_only_for_admins(self):
         self.user = FakeUser(5)
