@@ -4,7 +4,7 @@ from guro_errors import GameError
 import guro_game_catalog as catalog
 import guro_game_counters as counters
 import guro_game_inventory as inventory
-from guro_game_data import MARKET_FEE_PCT, MARKET_MAX_OFFERS, MARKET_PAGE
+from guro_game_data import ENERGY_TYPE_IDS, MARKET_FEE_PCT, MARKET_MAX_OFFERS, MARKET_PAGE
 from guro_game_economy import add_money, now, require_user, spend_money
 
 SORTS = {"price": "o.price_unit ASC, o.id", "price_desc": "o.price_unit DESC, o.id", "new": "o.id DESC", "qty": "o.qty_left DESC, o.id"}
@@ -114,7 +114,6 @@ def shares(conn, item: str, days: int = 7, t=None, limit: int = 5):
 
 
 def energy_overview(conn, uid: int) -> dict:
-    from .data import ENERGY_TYPE_IDS
     ph = ",".join("?" * len(ENERGY_TYPE_IDS))
     mine = conn.execute(f"SELECT COUNT(*), COALESCE(SUM(t.price),0) FROM assets a JOIN asset_types t ON t.id=a.type_id WHERE a.owner_id=? AND t.id IN ({ph})", (uid, *ENERGY_TYPE_IDS)).fetchone()
     return {"count": mine[0], "value": mine[1]}
