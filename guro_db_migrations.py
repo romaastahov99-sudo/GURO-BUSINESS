@@ -555,6 +555,84 @@ CREATE TRIGGER IF NOT EXISTS trg_prodlog_ro_upd BEFORE UPDATE ON production_log 
 CREATE TRIGGER IF NOT EXISTS trg_prodlog_ro_del BEFORE DELETE ON production_log BEGIN SELECT RAISE(ABORT,'append_only'); END;
 """
 
+V12_REP = """
+CREATE TABLE IF NOT EXISTS reputation(
+    user_id INTEGER PRIMARY KEY,
+    score INTEGER NOT NULL DEFAULT 70 CHECK(score BETWEEN 1 AND 100),
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rep_log(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    delta INTEGER NOT NULL,
+    score_after INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    ref TEXT,
+    actor TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_replog_user ON rep_log(user_id, id);
+CREATE TABLE IF NOT EXISTS deals(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    seller_id INTEGER NOT NULL,
+    buyer_id INTEGER NOT NULL,
+    amount INTEGER NOT NULL,
+    counted INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    UNIQUE(kind, ref, seller_id, buyer_id, amount, created_at)
+);
+CREATE INDEX IF NOT EXISTS idx_deals_seller ON deals(seller_id, id);
+CREATE INDEX IF NOT EXISTS idx_deals_buyer ON deals(buyer_id, id);
+CREATE TABLE IF NOT EXISTS reviews(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deal_id INTEGER NOT NULL,
+    reviewer_id INTEGER NOT NULL,
+    target_id INTEGER NOT NULL,
+    stars INTEGER NOT NULL CHECK(stars BETWEEN 1 AND 5),
+    text TEXT NOT NULL DEFAULT '',
+    delta INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at INTEGER NOT NULL,
+    UNIQUE(deal_id, reviewer_id)
+);
+CREATE INDEX IF NOT EXISTS idx_reviews_target ON reviews(target_id, status);
+CREATE TABLE IF NOT EXISTS review_reports(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    review_id INTEGER NOT NULL,
+    reporter_id INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at INTEGER NOT NULL,
+    UNIQUE(review_id, reporter_id)
+);
+CREATE TABLE IF NOT EXISTS appeals(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    resolved_by INTEGER,
+    note TEXT,
+    created_at INTEGER NOT NULL,
+    resolved_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS rep_quests(
+    user_id INTEGER NOT NULL,
+    quest TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    baseline INTEGER NOT NULL DEFAULT 0,
+    completed_count INTEGER NOT NULL DEFAULT 0,
+    last_completed_at INTEGER,
+    PRIMARY KEY(user_id, quest)
+);
+CREATE TRIGGER IF NOT EXISTS trg_replog_ro_upd BEFORE UPDATE ON rep_log BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_replog_ro_del BEFORE DELETE ON rep_log BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_deals_ro_upd BEFORE UPDATE OF kind, ref, seller_id, buyer_id, amount ON deals BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_deals_ro_del BEFORE DELETE ON deals BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_reviews_no_del BEFORE DELETE ON reviews BEGIN SELECT RAISE(ABORT,'append_only'); END;
+"""
+
 MIGRATIONS = [
     (1, "baseline_v0_3", V1_BASELINE),
     (2, "ledger_indexes_guards", V2_LEDGER_GUARDS),
@@ -567,6 +645,7 @@ MIGRATIONS = [
     (9, "meta", V9_META),
     (10, "assets_production", V10_ASSETS),
     (11, "energy_market", V11_ENERGY),
+    (12, "reputation", V12_REP),
 ]
 LATEST = MIGRATIONS[-1][0]
 

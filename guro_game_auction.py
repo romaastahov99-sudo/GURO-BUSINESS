@@ -10,6 +10,7 @@ import guro_game_counters as counters
 import guro_game_hall as hall
 import guro_game_inventory as inventory
 import guro_game_news as news
+import guro_game_reputation as reputation
 from guro_game_data import AUCTION_BID_CANCEL_LOCK, AUCTION_FEE_PCT, AUCTION_HOURS, AUCTION_MAX_ACTIVE, AUCTION_PAIR_FLAG, AUCTION_SNIPE_EXTEND, AUCTION_SNIPE_WINDOW, NEWS_RECORD_MIN, PAGE_SIZE
 from guro_game_economy import adjust, now, require_user
 
@@ -51,6 +52,7 @@ def _active(conn, aid: int, t: int):
 def create(conn, seller: int, token: str, qty: int, start: int, hours: int, buyout=None, reserve=None, note="", t=None) -> int:
     t = now() if t is None else int(t)
     require_user(conn, seller)
+    reputation.require(conn, seller, "list")
     if hours not in AUCTION_HOURS:
         raise GameError("Длительность торгов: " + ", ".join(f"{h} ч" for h in AUCTION_HOURS))
     if qty <= 0 or start <= 0:
@@ -82,6 +84,7 @@ def create(conn, seller: int, token: str, qty: int, start: int, hours: int, buyo
 def create_car(conn, seller: int, car_id: int, start: int, hours: int, buyout=None, reserve=None, note="", t=None) -> int:
     t = now() if t is None else int(t)
     require_user(conn, seller)
+    reputation.require(conn, seller, "list")
     if hours not in AUCTION_HOURS:
         raise GameError("Длительность торгов: " + ", ".join(f"{h} ч" for h in AUCTION_HOURS))
     if start <= 0:
@@ -115,6 +118,7 @@ def create_car(conn, seller: int, car_id: int, start: int, hours: int, buyout=No
 def create_asset(conn, seller: int, asset_id: int, start: int, hours: int, buyout=None, reserve=None, note="", t=None) -> int:
     t = now() if t is None else int(t)
     require_user(conn, seller)
+    reputation.require(conn, seller, "list")
     if hours not in AUCTION_HOURS:
         raise GameError("Длительность торгов: " + ", ".join(f"{h} ч" for h in AUCTION_HOURS))
     if start <= 0:
@@ -192,6 +196,7 @@ def bid(conn, uid: int, aid: int, amount: int, t=None, notes=None):
     if uid == a["seller_id"]:
         raise GameError("Нельзя делать ставки на собственный лот.")
     require_user(conn, uid)
+    reputation.require(conn, uid, "bid")
     if a["buyout_price"] is not None and amount >= a["buyout_price"]:
         return buyout(conn, uid, aid, t, notes)
     need = min_next(a)
@@ -256,6 +261,7 @@ def buyout(conn, uid: int, aid: int, t=None, notes=None):
     t = now() if t is None else int(t)
     notes = [] if notes is None else notes
     a = _active(conn, aid, t)
+    reputation.require(conn, uid, "bid")
     if a["buyout_price"] is None:
         raise GameError("У лота нет цены выкупа.")
     if uid == a["seller_id"]:
@@ -295,6 +301,7 @@ def _finish(conn, a, t: int, notes) -> None:
         counters.bump(conn, a["seller_id"], "auctions_sold")
         counters.bump(conn, a["seller_id"], "auction_volume", price)
         counters.bump(conn, a["current_bidder"], "auctions_won")
+        reputation.record_deal(conn, "auction", aid, a["seller_id"], a["current_bidder"], price, t, notes)
         pair = conn.execute(
             "SELECT COUNT(*) FROM auctions WHERE seller_id=? AND winner_id=? AND status='sold' AND ended_at>=?",
             (a["seller_id"], a["current_bidder"], t - 7 * 86400),

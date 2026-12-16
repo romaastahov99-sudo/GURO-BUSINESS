@@ -14,6 +14,7 @@ import guro_game_levels as levels
 import guro_game_market as market
 import guro_game_news as news
 import guro_game_penalties as penalties
+import guro_game_reputation as reputation
 import guro_game_settings as settings
 from guro_game_data import ADMIN_CONFIRM_TTL, ADMIN_MAX_AMOUNT, BUSINESSES, PENALTY_KINDS
 from guro_game_economy import adjust, get_user, new_op_id, now, require_user
@@ -446,6 +447,56 @@ def market_cancel(conn, admin_id, offer_id, reason="—", notes=None):
     if notes is not None:
         notes.append((o["seller_id"], f"❌ Ваше предложение #{offer_id} ({o['item_name']}) снято администрацией. Причина: {reason}. Остаток возвращён."))
     return o
+
+
+# ---------- репутация ----------
+def rep_adjust(conn, admin_id, uid, delta, reason):
+    role = perms.require(conn, admin_id, "rep.edit")
+    if role == "moderator" and delta > 0:
+        raise GameError("Модератор может только снижать репутацию за подтверждённые нарушения.")
+    perms.guard_target(conn, admin_id, uid) if delta < 0 else None
+    old = reputation.score(conn, uid)
+    new = reputation.admin_adjust(conn, admin_id, uid, delta, reason)
+    log(conn, admin_id, role, "rep_adjust", uid, "reputation", old, new, reason)
+    return old, new
+
+
+def rep_info(conn, admin_id, uid):
+    perms.require(conn, admin_id, "rep.edit")
+    require_user(conn, uid)
+    return {"score": reputation.score(conn, uid), "history": reputation.history(conn, uid, 10), "reviews": reputation.reviews_of(conn, uid, 8),
+            "stats": reputation.stats(conn, uid), "title": reputation.title(conn, uid)}
+
+
+def rep_review_remove(conn, admin_id, review_id, reason):
+    role = perms.require(conn, admin_id, "rep.edit")
+    if not reason or reason == "—":
+        raise GameError("Укажи причину.")
+    target = reputation.admin_remove_review(conn, admin_id, review_id, reason)
+    log(conn, admin_id, role, "review_remove", target, f"review:{review_id}", "active", "removed", reason)
+    return target
+
+
+def rep_queue(conn, admin_id):
+    perms.require(conn, admin_id, "rep.edit")
+    appeals = conn.execute("SELECT * FROM appeals WHERE status='open' ORDER BY id LIMIT 10").fetchall()
+    reports = conn.execute("SELECT rr.*, r.stars, r.text, r.target_id, r.reviewer_id FROM review_reports rr JOIN reviews r ON r.id=rr.review_id WHERE rr.status='open' ORDER BY rr.id LIMIT 10").fetchall()
+    return appeals, reports
+
+
+def appeal_resolve(conn, admin_id, appeal_id, accept, delta=0, note="—"):
+    role = perms.require(conn, admin_id, "rep.edit")
+    if role == "moderator":
+        raise GameError("Апелляции рассматривают администраторы.")
+    a = conn.execute("SELECT * FROM appeals WHERE id=?", (appeal_id,)).fetchone()
+    if a is None or a["status"] != "open":
+        raise GameError("Апелляция не найдена или уже решена.")
+    if conn.execute("UPDATE appeals SET status=?, resolved_by=?, note=?, resolved_at=? WHERE id=? AND status='open'", ("accepted" if accept else "rejected", admin_id, note[:300], now(), appeal_id)).rowcount != 1:
+        raise GameError("Апелляция уже решена.")
+    if accept and delta:
+        reputation.admin_adjust(conn, admin_id, a["user_id"], delta, f"апелляция #{appeal_id}: {note}")
+    log(conn, admin_id, role, "appeal_accept" if accept else "appeal_reject", a["user_id"], f"appeal:{appeal_id}", "open", "решена", note)
+    return a
 
 
 # ---------- роли ----------

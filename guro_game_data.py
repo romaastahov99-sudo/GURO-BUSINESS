@@ -78,12 +78,12 @@ ROLES = ("owner", "chief", "admin", "moderator")
 ROLE_TITLES = {"owner": "Владелец", "chief": "Главный администратор", "admin": "Администратор", "moderator": "Модератор"}
 PERMS = {
     "owner": {"*"},
-    "chief": {"market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
+    "chief": {"rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
               "penalty.ban", "penalty.freeze", "catalog.edit", "settings.edit", "snapshot", "reset", "flags",
               "stats", "integrity", "backup", "adminlog", "errors"},
-    "admin": {"market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
+    "admin": {"rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
               "penalty.freeze", "snapshot", "flags", "stats", "integrity", "adminlog", "errors"},
-    "moderator": {"player.view", "history.view", "penalty.warn", "penalty.ban", "penalty.freeze", "flags", "stats"},
+    "moderator": {"rep.edit", "player.view", "history.view", "penalty.warn", "penalty.ban", "penalty.freeze", "flags", "stats"},
 }
 ROLE_RANK = {"owner": 4, "chief": 3, "admin": 2, "moderator": 1}
 PENALTY_KINDS = ("warn", "ban", "freeze")
@@ -215,4 +215,21 @@ RECIPES = {
     "retail_diesel": (("gas_small", "gas_network"), {"diesel": 100}, {"G": 10_300}, 10, "Розница: дизель"),
     "retail_jet": (("gas_network",), {"jet_fuel": 100}, {"G": 14_600}, 10, "Розница: авиатопливо"),
     "retail_fuel_oil": (("gas_network",), {"fuel_oil": 100}, {"G": 7_300}, 10, "Розница: мазут"),
+}
+
+# --- Репутация (этап 9) ---
+REP_START = 70
+REP_LEVELS = [(90, "БЕЗУПРЕЧНЫЙ"), (75, "НАДЁЖНЫЙ"), (60, "ХОРОШИЙ"), (40, "НЕЙТРАЛЬНЫЙ"), (25, "ПОДОЗРИТЕЛЬНЫЙ"), (10, "НИЗКОЕ ДОВЕРИЕ"), (1, "КРИТИЧЕСКИЙ")]
+REP_DEAL_MIN = 1000                # сделки дешевле репутацию не дают (против накрутки мелкими сделками)
+REP_PAIR_DAYS = 7                  # одна пара игроков даёт репутацию за сделку не чаще раза в неделю
+REP_DAILY_GAIN_CAP = 5             # максимум прироста репутации за сутки из «обычных» источников
+REP_REVIEW_WINDOW = 14 * 86400
+REP_REVIEW_PAIR_DAYS = 30          # оценка одного и того же игрока меняет репутацию не чаще раза в 30 дней
+REP_REVIEW_NEG_DAILY_CAP = 3       # массовая атака отзывами не опускает репутацию быстрее, чем на 3 в сутки
+REP_STARS = {5: 2, 4: 1, 3: 0, 2: -1, 1: -2}
+REP_RING_FLAG = 3                  # столько взаимных оценок за 30 дней — на проверку
+REP_QUESTS = {
+    "honest_deals": ("Честные сделки", "Завершить 5 сделок минимум с 3 разными игроками", 3, 7),
+    "steady_play": ("Стабильная игра", "Забрать ежедневный бонус 7 раз", 2, 7),
+    "clean_trader": ("Надёжный торговец", "Завершить 10 сделок без единой оценки ниже 3 звёзд", 4, 14),
 }

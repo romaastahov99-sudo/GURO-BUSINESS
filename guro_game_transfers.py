@@ -5,6 +5,7 @@ import guro_game_antifraud as antifraud
 import guro_game_catalog as catalog
 import guro_game_inventory as inventory
 import guro_game_penalties as penalties
+import guro_game_reputation as reputation
 from guro_game_data import FLAG_PAIR_COUNT, FLAG_TRANSFER, TRANSFER_DAILY_MAX, TRANSFER_DAILY_PER_LEVEL, TRANSFER_FEE_PCT, TRANSFER_MIN_LEVEL
 from guro_game_economy import adjust, get_user, now, require_user
 
@@ -45,6 +46,7 @@ def send_money(conn, from_id: int, to_id: int, amount: int, key=None, t=None):
     if _duplicate(conn, key):
         return None
     sender, _ = _check_parties(conn, from_id, to_id, t)
+    reputation.require(conn, from_id, "transfer", amount)
     fee = amount * TRANSFER_FEE_PCT // 100
     limit = daily_limit(sender["level"])
     used = sent_last_day(conn, from_id, t)
@@ -75,6 +77,7 @@ def send_item(conn, from_id: int, to_id: int, token: str, qty: int, key=None, t=
     if _duplicate(conn, key):
         return None
     _check_parties(conn, from_id, to_id, t)
+    reputation.require(conn, from_id, "transfer", 0)
     item = catalog.resolve(conn, token)
     if item is None:
         raise GameError("Предмет не найден. Названия смотри в /inventory.")

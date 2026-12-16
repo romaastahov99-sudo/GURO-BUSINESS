@@ -4,6 +4,7 @@ from guro_errors import GameError
 import guro_game_catalog as catalog
 import guro_game_counters as counters
 import guro_game_inventory as inventory
+import guro_game_reputation as reputation
 from guro_game_data import ENERGY_TYPE_IDS, MARKET_FEE_PCT, MARKET_MAX_OFFERS, MARKET_PAGE
 from guro_game_economy import add_money, now, require_user, spend_money
 
@@ -19,6 +20,7 @@ def get(conn, offer_id: int):
 def create_offer(conn, seller: int, token: str, qty: int, price_unit: int, t=None) -> int:
     t = now() if t is None else int(t)
     require_user(conn, seller)
+    reputation.require(conn, seller, "list")
     item = catalog.resolve(conn, token)
     if item is None:
         raise GameError("Предмет не найден. Названия смотри в /inventory.")
@@ -38,6 +40,7 @@ def create_offer(conn, seller: int, token: str, qty: int, price_unit: int, t=Non
 def buy(conn, buyer: int, offer_id: int, qty: int, t=None):
     t = now() if t is None else int(t)
     require_user(conn, buyer)
+    reputation.require(conn, buyer, "bid")
     o = get(conn, offer_id)
     if o is None or o["status"] != "active":
         raise GameError("Предложение закрыто или не найдено.")
@@ -61,6 +64,7 @@ def buy(conn, buyer: int, offer_id: int, qty: int, t=None):
                  (offer_id, o["item_id"], o["seller_id"], buyer, qty, o["price_unit"], fee, t))
     counters.bump(conn, buyer, "market_bought", qty)
     counters.bump(conn, o["seller_id"], "market_sold_value", cost)
+    reputation.record_deal(conn, "market", offer_id, o["seller_id"], buyer, cost, t)
     return get(conn, offer_id), cost, fee
 
 

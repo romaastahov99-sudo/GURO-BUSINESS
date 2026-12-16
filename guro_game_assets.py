@@ -5,6 +5,7 @@ import guro_game_counters as counters
 import guro_game_hall as hall
 import guro_game_inventory as inventory
 import guro_game_news as news
+import guro_game_reputation as reputation
 from guro_game_data import ASSET_FEE_PCT, ASSET_MAX_LEVEL, ASSET_MAX_LISTINGS, ASSET_TYPES, PAGE_SIZE, RECIPES
 from guro_game_data import ENERGY_TYPE_IDS
 from guro_game_economy import add_money, now, require_user, spend_money
@@ -278,6 +279,7 @@ def transfer(conn, from_id: int, to_id: int, asset_id: int, t=None):
 
 def list_asset(conn, seller: int, asset_id: int, price: int, t=None) -> int:
     t = now() if t is None else int(t)
+    reputation.require(conn, seller, "list")
     a = _own_free(conn, seller, asset_id)
     if not a["tradable"]:
         raise GameError("Этот актив нельзя продавать.")
@@ -305,6 +307,7 @@ def cancel_listing(conn, seller: int, listing_id: int) -> None:
 
 
 def buy_listing(conn, buyer: int, listing_id: int):
+    reputation.require(conn, buyer, "bid")
     row = conn.execute("SELECT * FROM asset_listings WHERE id=?", (listing_id,)).fetchone()
     if row is None or row["status"] != "active":
         raise GameError("Объявление уже закрыто или актив продан.")
@@ -321,6 +324,7 @@ def buy_listing(conn, buyer: int, listing_id: int):
         raise GameError("Состояние актива нарушено, покупка отменена.")
     _log(conn, row["asset_id"], row["seller_id"], buyer, "sale", row["price"], f"объявление #{listing_id}")
     counters.bump(conn, buyer, "assets_bought")
+    reputation.record_deal(conn, "asset", listing_id, row["seller_id"], buyer, row["price"], t)
     return get(conn, row["asset_id"]), row
 
 

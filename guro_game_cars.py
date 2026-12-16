@@ -4,6 +4,7 @@ from guro_errors import GameError
 import guro_game_counters as counters
 import guro_game_hall as hall
 import guro_game_news as news
+import guro_game_reputation as reputation
 from guro_game_data import CAR_FEE_PCT, CAR_MAX_LISTINGS, CAR_MODELS, PAGE_SIZE
 from guro_game_economy import add_money, adjust, now, require_user, spend_money
 
@@ -143,6 +144,7 @@ def transfer(conn, from_id: int, to_id: int, car_id: int, key=None, kind="transf
 
 # ---------- рынок (фиксированная цена) ----------
 def list_car(conn, seller: int, car_id: int, price: int) -> int:
+    reputation.require(conn, seller, "list")
     car = _own_free(conn, seller, car_id)
     if not car["tradable"]:
         raise GameError("Этот автомобиль нельзя продавать.")
@@ -166,6 +168,7 @@ def cancel_listing(conn, seller: int, listing_id: int):
 
 
 def buy_listing(conn, buyer: int, listing_id: int):
+    reputation.require(conn, buyer, "bid")
     row = conn.execute("SELECT * FROM car_listings WHERE id=?", (listing_id,)).fetchone()
     if row is None or row["status"] != "active":
         raise GameError("Объявление уже закрыто или автомобиль продан.")
@@ -184,6 +187,7 @@ def buy_listing(conn, buyer: int, listing_id: int):
     _log(conn, row["car_id"], row["seller_id"], buyer, "sale", row["price"], f"объявление #{listing_id}")
     counters.bump(conn, buyer, "cars_bought")
     counters.bump(conn, row["seller_id"], "cars_sold")
+    reputation.record_deal(conn, "car", listing_id, row["seller_id"], buyer, row["price"])
     return get(conn, row["car_id"]), row
 
 
