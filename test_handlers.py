@@ -32,7 +32,7 @@ from aiogram import types as T  # noqa: E402
 Database = _m("db.connection").Database
 migrate = _m("db.migrations").migrate
 players = _m("game.players")
-HANDLER_NAMES = ["admin", "energy", "assets", "events", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
+HANDLER_NAMES = ["admin", "reputation", "energy", "assets", "events", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
 ROUTERS = [_m("bot.handlers." + n).router for n in HANDLER_NAMES]
 BAD_NAME = "<b>Хакер</b> & Ко"
 
@@ -137,7 +137,7 @@ class TestHandlers(Base):
             markup = [o[2] for o in m.out if o[2]]
             for kb in markup:
                 for b in kb:
-                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:", "carbuyok:", "carsellok:", "carlbuyok:", "carlc:", "astbuyok:", "astuok:", "astsellok:", "astlbuyok:", "astlc:", "astj:", "astc:", "astjc:", "sellgoods", "mkbuyok:", "mkc:")):
+                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:", "carbuyok:", "carsellok:", "carlbuyok:", "carlc:", "astbuyok:", "astuok:", "astsellok:", "astlbuyok:", "astlc:", "astj:", "astc:", "astjc:", "sellgoods", "mkbuyok:", "mkc:", "revs:", "pathc:")):
                         queue.append(b["callback_data"])
         self.assertGreater(len(seen), 15)
 
@@ -858,6 +858,96 @@ class TestHandlers(Base):
         media = _m("bot.media")
         for key in ("energy", "market"):
             self.assertIsNotNone(media._find(key), key)
+
+    # ---------- репутация ----------
+    def _deal_between(self):
+        bob = self._second()
+        inv = _m("game.inventory")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000, level=10"))
+        self.db.tx_sync(inv.add_item, 1, "gasoline", 100)
+        self.msg("mksell", "Бензин 100 100")
+        self.user = bob
+        self.cb("mkbuyok:1:100")
+        return bob
+
+    def test_reputation_card_deals_review_flow(self):
+        bob = self._deal_between()                                              # продавец 1, покупатель bob (2)
+        t = texts(self.msg("rep"))
+        self.assertIn("Репутация: 71/100", t)
+        self.assertIn("ХОРОШИЙ", t)
+        self.assertIn("Ограничения:", t)
+        c, m = self.cb("repd")
+        self.assertIn("Сделки без вашей оценки", texts(m))
+        self.assertIn("#1", " ".join(b["text"] for o in m.out for b in (o[2] or [])))
+        c, m = self.cb("revw:1")
+        self.assertIn("Оцените сделку #1", texts(m))
+        c, m = self.cb("revs:1:5")
+        self.assertIn("Все сделки оценены", texts(m))
+        c, m = self.cb("revs:1:5")
+        self.assertTrue(c.alerts[0][1])                                         # оценку менять нельзя
+        self.assertEqual(self.db.read_sync(_m("game.reputation").score, 1), 73)
+        self.user = FakeUser(1)
+        self.assertIn("Оценка сохранена", texts(self.msg("review", "1 4 быстро и честно")))
+        self.assertIn("Боб", texts(self.msg("reviews")))                        # мои отзывы: оценка от Боба
+        self.assertIn("быстро и честно", texts(self.msg("reviews", "2")))       # отзывы о Бобе
+        self.assertIn("72/100", texts(self.msg("rep", "2")))
+        self.assertIn("Формат", texts(self.msg("review")))
+        self.assertIn("Игрок не найден", texts(self.msg("rep", "999")))
+
+    def test_reputation_path_report_appeal_and_admin_tools(self):
+        bob = self._deal_between()
+        c, m = self.cb("path")
+        self.assertIn("Путь к уважению", texts(m))
+        c, m = self.cb("pathc:honest_deals")
+        self.assertTrue(c.alerts[0][1])
+        self.db.tx_sync(_m("game.reputation").review, 1, 1, 2, "жалоба тут", _m("game.economy").now())   # продавец оценил покупателя
+        self.user = bob
+        self.assertIn("Жалоба принята", texts(self.msg("repreport", "1 оценка не по делу")))
+        self.assertIn("уже жаловался", texts(self.msg("repreport", "1 снова")))
+        self.assertIn("Апелляция #1", texts(self.msg("repappeal", "меня оклеветали, проверьте сделку 1")))
+        self.assertIn("подробнее", texts(self.msg("repappeal", "коротко")).lower())
+        self.user = FakeUser(1)
+        self.assertIn("Апелляции", texts(self.msg("appeals")))
+        self.assertIn("Решение записано", texts(self.msg("appealdo", "1 accept 3 проверено")))
+        self.assertIn("→", texts(self.msg("repadjust", "2 -10 подтверждённое нарушение")))
+        self.assertIn("Формат", texts(self.msg("repadjust", "2 -10")))
+        self.assertIn("История", texts(self.msg("repinfo", "2")))
+        self.assertIn("удалена", texts(self.msg("revdel", "1 оценка не по делу")))
+        self.assertIn("Нельзя применять", texts(self.msg("repadjust", "1 -10 к самому себе")))      # владельца не трогать
+        self.user = FakeUser(9)
+        self.db.tx_sync(players.ensure_user, 9, "x", "Икс")
+        self.assertIn("Недостаточно прав", texts(self.msg("repadjust", "2 -5 хулиганство")))
+        self.assertIn("Недостаточно прав", texts(self.msg("repinfo", "2")))
+
+    def test_restrictions_visible_through_telegram(self):
+        bob = self._second()
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000, level=10"))
+        self.assertIn("→ 10", texts(self.msg("repadjust", "2 -60 тест ограничений")))
+        self.user = bob
+        t = texts(self.msg("rep"))
+        self.assertIn("Репутация: 10/100", t)
+        self.assertIn("переводы и передачи заблокированы", t)
+        m = T.Message("/pay 1 100", bob)
+        call(self.handler("message", "pay"), m, db=self.db)
+        self.assertIn("Репутация 10", texts(m))
+        self.db.tx_sync(_m("game.inventory").add_item, 2, "res_gold", 1)
+        self.assertIn("Новые объявления", texts(self.msg("aucnew", "Золото 1 1k 24")))
+        self.user = FakeUser(1)
+        self.msg("repadjust", "2 +60 восстановлено")
+        self.user = bob
+        self.assertIn("Репутация: 70/100", texts(self.msg("rep")))
+
+    def test_reputation_screens_fit_limits_and_image(self):
+        self._deal_between()
+        self.user = FakeUser(1)
+        for data in ("rep", "repd", "path", "reps:1", "reps:2"):
+            c, m = self.cb(data)
+            for o in m.out:
+                if o[0] in ("photo", "editmedia"):
+                    self.assertLessEqual(len(o[1]), 1024, data)
+                elif o[0] != "delete":
+                    self.assertLessEqual(len(str(o[1])), 4096, data)
+        self.assertIsNotNone(_m("bot.media")._find("rep"))
 
     def test_admin_only_for_admins(self):
         self.user = FakeUser(5)

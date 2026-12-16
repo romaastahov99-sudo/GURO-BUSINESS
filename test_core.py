@@ -23,6 +23,7 @@ import guro_game_antifraud as antifraud
 import guro_game_assets as assets
 import guro_game_auction as auction
 import guro_game_market as market
+import guro_game_reputation as reputation
 import guro_game_cars as cars
 import guro_game_events as events
 import guro_game_hall as hall
@@ -912,7 +913,7 @@ class TestAuction(Base):
         end = self.T0 + 24 * 3600
         self.assertEqual(self.db.tx_sync(auction.settle_due, end - 1), [])
         notes = self.db.tx_sync(auction.settle_due, end)
-        self.assertEqual(len(notes), 2)
+        self.assertEqual(len(notes), 4)                                           # 2 итоговых + 2 приглашения оценить сделку
         self.assertEqual(self.db.tx_sync(auction.settle_due, end + 5), [])            # повторно — ничего
         a = self.db.read_sync(auction.get, aid)
         self.assertEqual((a["status"], a["final_price"], a["fee"], a["winner_id"]), ("sold", 10000, 500, self.b1))
@@ -2088,6 +2089,244 @@ class TestEnergy(Base):
         with self.assertRaises(GameError):
             self.db.tx_sync(adm.market_cancel, 99, oid, "ещё раз")
         self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT action FROM admin_log ORDER BY id DESC LIMIT 1").fetchone()[0]), "market_cancel")
+
+
+class TestReputation(Base):
+    T0 = 20_000_000
+
+    def setUp(self):
+        super().setUp()
+        for i in range(1, 9):
+            self.user(i, f"П{i}")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000, level=10"))
+
+    def sc(self, u):
+        return self.db.read_sync(reputation.score, u)
+
+    def deal(self, seller, buyer, amount=5000, t=None, ref=None):
+        t = t or self.T0
+        return self.db.tx_sync(lambda c: reputation.record_deal(c, "market", ref or f"r{seller}{buyer}{t}{amount}", seller, buyer, amount, t))
+
+    def set_score(self, u, value):
+        cur = self.sc(u)
+        if value != cur:
+            self.db.tx_sync(adm.rep_adjust, 99, u, value - cur, "тест")
+
+    def test_levels_titles_default(self):
+        self.assertEqual(self.sc(1), 70)
+        for score, name in ((100, "БЕЗУПРЕЧНЫЙ"), (90, "БЕЗУПРЕЧНЫЙ"), (89, "НАДЁЖНЫЙ"), (75, "НАДЁЖНЫЙ"), (74, "ХОРОШИЙ"), (60, "ХОРОШИЙ"), (59, "НЕЙТРАЛЬНЫЙ"),
+                            (40, "НЕЙТРАЛЬНЫЙ"), (39, "ПОДОЗРИТЕЛЬНЫЙ"), (25, "ПОДОЗРИТЕЛЬНЫЙ"), (24, "НИЗКОЕ ДОВЕРИЕ"), (10, "НИЗКОЕ ДОВЕРИЕ"), (9, "КРИТИЧЕСКИЙ"), (1, "КРИТИЧЕСКИЙ")):
+            self.assertEqual(reputation.level_name(score), name, score)
+        self.assertEqual(self.db.read_sync(reputation.title, 1), "Новичок доверия")            # звание зависит и от выполненных заданий
+        self.db.tx_sync(lambda c: c.execute("INSERT INTO rep_quests(user_id,quest,started_at,completed_count) VALUES(1,'honest_deals',0,2)"))
+        self.assertEqual(self.db.read_sync(reputation.title, 1), "Проверенный торговец")
+        self.set_score(2, 30)
+        self.assertEqual(self.db.read_sync(reputation.title, 2), "Исправляющийся игрок")
+
+    def test_deals_count_only_real_unique_pairs(self):
+        self.assertIsNone(self.deal(1, 2, 999))                              # мелкая сделка
+        self.assertIsNone(self.db.tx_sync(lambda c: reputation.record_deal(c, "market", "x", 1, 1, 5000, self.T0)))   # сам с собой
+        d1 = self.deal(1, 2)
+        self.assertEqual((self.sc(1), self.sc(2)), (71, 71))
+        d2 = self.deal(2, 1, 6000, self.T0 + 3600)                           # та же пара в течение недели
+        self.assertIsNotNone(d2)
+        self.assertEqual((self.sc(1), self.sc(2)), (71, 71))
+        self.deal(1, 2, 7000, self.T0 + 8 * 86400)                           # через неделю снова считается
+        self.assertEqual(self.sc(1), 72)
+
+    def test_daily_gain_cap(self):
+        for partner in range(2, 9):
+            self.deal(1, partner, 5000, self.T0 + partner)
+        self.assertEqual(self.sc(1), 75)                                      # +5 в сутки максимум, дальше не растёт
+        self.assertEqual(self.sc(8), 71)
+
+    def test_review_rules_weights_and_caps(self):
+        d = self.deal(1, 2)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(reputation.review, 3, d, 5, "", self.T0)          # не участник
+        with self.assertRaises(GameError):
+            self.db.tx_sync(reputation.review, 1, d, 7, "", self.T0)
+        r = self.db.tx_sync(reputation.review, 2, d, 5, "отлично", self.T0 + 60)
+        self.assertEqual((r["target"], r["delta"]), (1, 2))
+        self.assertEqual(self.sc(1), 73)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(reputation.review, 2, d, 1, "передумал", self.T0 + 70)      # менять нельзя
+        with self.assertRaises(GameError):
+            self.db.tx_sync(reputation.review, 1, d, 5, "", self.T0 + 15 * 86400)       # окно 14 дней
+        self.db.tx_sync(reputation.review, 1, d, 4, "", self.T0 + 80)
+        self.assertEqual(self.sc(2), 72)
+        # тот же игрок повторно оценивает того же партнёра: баллы меняются не чаще раза в 30 дней
+        d2 = self.deal(1, 2, 5000, self.T0 + 9 * 86400)
+        self.assertEqual(self.db.tx_sync(reputation.review, 2, d2, 5, "", self.T0 + 9 * 86400 + 5)["delta"], 0)
+        # оценки игрока с низким доверием весят вдвое меньше
+        self.set_score(5, 20)
+        d3 = self.deal(3, 5)
+        self.assertEqual(self.db.tx_sync(reputation.review, 5, d3, 5, "", self.T0 + 5)["delta"], 1)
+
+    def test_mass_negative_reviews_cannot_destroy_reputation(self):
+        before = self.sc(1)
+        for reviewer in range(2, 8):
+            d = self.deal(1, reviewer, 5000, self.T0 + reviewer * 10)
+            self.db.tx_sync(reputation.review, reviewer, d, 1, "плохо", self.T0 + reviewer * 10 + 1)
+        log_sum = self.db.read_sync(lambda c: c.execute("SELECT COALESCE(SUM(delta),0) FROM rep_log WHERE user_id=1 AND reason='review'").fetchone()[0])
+        self.assertGreaterEqual(log_sum, -3)
+        self.assertGreaterEqual(self.sc(1), before - 3 + 5 - 1)
+
+    def test_mutual_review_ring_flagged(self):
+        for i in range(3):
+            d = self.deal(1, 2, 5000, self.T0 + i * 8 * 86400)
+            self.db.tx_sync(reputation.review, 2, d, 5, "", self.T0 + i * 8 * 86400 + 1)
+            self.db.tx_sync(reputation.review, 1, d, 5, "", self.T0 + i * 8 * 86400 + 2)
+        self.assertIn("review_ring", {f["rule"] for f in self.db.tx_sync(adm.flags_open, 99)})
+
+    def test_restrictions_by_score_enforced_everywhere(self):
+        self.db.tx_sync(inventory.add_item, 1, "gasoline", 100)
+        car = self.db.tx_sync(cars.buy_new, 1, "lada_granta")
+        asset = self.db.tx_sync(lambda c: assets.mint(c, "coal_mine", 1, "т", 0, int(__import__("time").time())))
+        lid = self.db.tx_sync(cars.list_car, 2, self.db.tx_sync(cars.buy_new, 2, "kia_rio"), 1000)       # чужое объявление для проверки покупки
+        # 50: переводы до 100 000
+        self.set_score(1, 50)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(transfers.send_money, 1, 2, 150_000)
+        self.db.tx_sync(transfers.send_money, 1, 2, 50_000)
+        # 35: нельзя выставлять, можно покупать и ставить; переводы до 20 000
+        self.set_score(1, 35)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(transfers.send_money, 1, 2, 30_000)
+        self.db.tx_sync(transfers.send_money, 1, 2, 10_000)
+        for fn in (lambda c: auction.create(c, 1, "gasoline", 1, 100, 24, None, None, "", 1000), lambda c: market.create_offer(c, 1, "gasoline", 1, 100),
+                   lambda c: cars.list_car(c, 1, car, 5000), lambda c: assets.list_asset(c, 1, asset, 5000, int(__import__("time").time()))):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(fn)
+        self.db.tx_sync(cars.buy_listing, 1, lid)                             # покупать можно
+        # 15: заблокировано всё социальное
+        self.set_score(1, 15)
+        self.db.tx_sync(inventory.add_item, 2, "gasoline", 10)
+        oid = self.db.tx_sync(market.create_offer, 2, "gasoline", 10, 100)
+        for fn in (lambda c: transfers.send_money(c, 1, 2, 1), lambda c: transfers.send_item(c, 1, 2, "gasoline", 1), lambda c: market.buy(c, 1, oid, 1)):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(fn)
+        self.db.tx_sync(inventory.add_item, 2, "res_gold", 1)
+        lot = self.db.tx_sync(lambda c: auction.create(c, 2, "res_gold", 1, 100, 24, 500, None, "", int(__import__("time").time())))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(auction.bid, 1, lot, 100)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(auction.buyout, 1, lot)
+        # то, что остаётся доступным: сбор дохода, продажа NPC, сам профиль
+        self.assertGreater(self.db.read_sync(lambda c: players.get_user(c, 1)["balance"]), 0)
+        self.db.tx_sync(inventory.add_item, 1, "res_coal", 3)
+        self.db.tx_sync(inventory.sell_ores, 1)
+        # восстановление возвращает доступ
+        self.set_score(1, 70)
+        self.db.tx_sync(transfers.send_money, 1, 2, 30_000)
+        # серьёзно: 5 — всё заблокировано
+        self.set_score(1, 5)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(transfers.send_money, 1, 2, 1)
+
+    def test_admin_adjust_rules_and_review_removal(self):
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.rep_adjust, 99, 1, -5, "—")                 # причина обязательна
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.rep_adjust, 1, 2, -5, "x")                  # не персонал
+        self.assertEqual(self.db.tx_sync(adm.rep_adjust, 99, 1, -10, "подтверждённое нарушение"), (70, 60))
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT action FROM admin_log ORDER BY id DESC LIMIT 1").fetchone()[0]), "rep_adjust")
+        d = self.deal(1, 2)
+        rid = self.db.tx_sync(reputation.review, 2, d, 1, "ложь", self.T0 + 5)["id"]
+        s_before = self.sc(1)
+        self.db.tx_sync(adm.rep_review_remove, 99, rid, "оценка не по делу")
+        self.assertEqual(self.sc(1), s_before + 2)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.rep_review_remove, 99, rid, "ещё раз")
+        self.assertNotIn(rid, [r["id"] for r in self.db.read_sync(reputation.reviews_of, 1)])
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM reviews WHERE id=?", (rid,)).fetchone()[0]), 1)   # запись сохранена
+        for sql in ("DELETE FROM rep_log", "UPDATE rep_log SET delta=1", "DELETE FROM reviews", "DELETE FROM deals", "UPDATE deals SET amount=1"):
+            with self.assertRaises(sqlite3.DatabaseError, msg=sql):
+                self.db.tx_sync(lambda c, q=sql: c.execute(q))
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.db.tx_sync(lambda c: c.execute("UPDATE reputation SET score=500 WHERE 1=0 OR user_id=1"))
+
+    def test_moderator_limits(self):
+        self.user(60, "Мод")
+        self.db.tx_sync(perms.set_role, 99, 60, "moderator")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.rep_adjust, 60, 1, +5, "бонус")             # повышать нельзя
+        self.db.tx_sync(adm.rep_adjust, 60, 1, -5, "мат в чате")
+        self.assertEqual(self.sc(1), 65)
+        a = self.db.tx_sync(reputation.appeal, 2, "меня оклеветали, прошу пересмотреть")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(reputation.appeal, 2, "ещё одна апелляция подряд")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.appeal_resolve, 60, a, True, 5, "ок")        # апелляции — не модератору
+        self.db.tx_sync(adm.appeal_resolve, 99, a, True, 5, "проверено")
+        self.assertEqual(self.sc(2), 75)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.appeal_resolve, 99, a, False, 0, "повтор")
+        appeals, reports = self.db.tx_sync(adm.rep_queue, 99)
+        self.assertEqual(appeals, [])
+
+    def test_report_review(self):
+        d = self.deal(1, 2)
+        rid = self.db.tx_sync(reputation.review, 2, d, 2, "", self.T0 + 1)["id"]
+        with self.assertRaises(GameError):
+            self.db.tx_sync(reputation.report_review, 3, rid, "жалоба")     # не получатель
+        with self.assertRaises(GameError):
+            self.db.tx_sync(reputation.report_review, 1, rid, "  ")
+        self.db.tx_sync(reputation.report_review, 1, rid, "оценка не по делу")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(reputation.report_review, 1, rid, "ещё раз")
+        self.assertEqual(len(self.db.tx_sync(adm.rep_queue, 99)[1]), 1)
+        self.assertEqual(self.sc(1), 70 + 1 - 1)                             # жалоба сама репутацию не меняет и оценку не удаляет
+
+    def test_path_quests_and_cooldown(self):
+        items = {q["quest"]: q for q in self.db.tx_sync(reputation.path_progress, 1, self.T0)}
+        self.assertFalse(items["honest_deals"]["ready"])
+        with self.assertRaises(GameError):
+            self.db.tx_sync(reputation.path_claim, 1, "honest_deals", self.T0)
+        self.set_score(1, 40)
+        for i, partner in enumerate((2, 3, 4, 5, 6)):
+            self.deal(1, partner, 5000, self.T0 + 60 + i)
+        q = {x["quest"]: x for x in self.db.tx_sync(reputation.path_progress, 1, self.T0 + 100)}["honest_deals"]
+        self.assertTrue(q["ready"])
+        before = self.sc(1)
+        self.assertEqual(self.db.tx_sync(reputation.path_claim, 1, "honest_deals", self.T0 + 100), 3)
+        self.assertEqual(self.sc(1), before + 3)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(reputation.path_claim, 1, "honest_deals", self.T0 + 101)    # повторно сразу нельзя
+        # только 2 разных партнёра — задание не засчитывается
+        for i in range(5):
+            self.deal(7, 8 if i % 2 else 3, 5000, self.T0 + 10 * 86400 + i * 8 * 86400)
+        self.assertFalse({x["quest"]: x for x in self.db.tx_sync(reputation.path_progress, 7, self.T0 + 60 * 86400)}["honest_deals"]["ready"])
+        # steady_play: 7 ежедневных бонусов после старта
+        self.db.tx_sync(reputation.path_progress, 2, self.T0)
+        for _ in range(7):
+            self.db.tx_sync(counters.bump, 2, "daily_claimed")
+        self.assertEqual(self.db.tx_sync(reputation.path_claim, 2, "steady_play", self.T0 + 5), 2)
+        self.assertEqual(self.db.read_sync(reputation.quests_done, 2), 1)
+
+    def test_clean_trader_blocked_by_bad_review(self):
+        self.db.tx_sync(reputation.path_progress, 1, self.T0)
+        last = None
+        for i in range(10):
+            last = self.deal(1, 2 + i % 6, 5000, self.T0 + 60 + i * 8 * 86400)
+        self.assertTrue({x["quest"]: x for x in self.db.tx_sync(reputation.path_progress, 1, self.T0 + 90 * 86400)}["clean_trader"]["ready"])
+        d = self.db.read_sync(lambda c: c.execute("SELECT * FROM deals ORDER BY id DESC LIMIT 1").fetchone())
+        buyer = d["buyer_id"]
+        self.db.tx_sync(reputation.review, buyer, d["id"], 1, "", d["created_at"] + 5)
+        self.assertFalse({x["quest"]: x for x in self.db.tx_sync(reputation.path_progress, 1, self.T0 + 90 * 86400)}["clean_trader"]["ready"])
+
+    def test_real_systems_create_deals(self):
+        self.db.tx_sync(inventory.add_item, 1, "gasoline", 100)
+        oid = self.db.tx_sync(market.create_offer, 1, "gasoline", 100, 100, 1000)
+        self.db.tx_sync(market.buy, 2, oid, 100, 1000)                         # 10 000 G
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT kind FROM deals").fetchone()[0]), "market")
+        self.assertEqual((self.sc(1), self.sc(2)), (71, 71))
+        car = self.db.tx_sync(cars.buy_new, 3, "bmw_3")
+        lid = self.db.tx_sync(cars.list_car, 3, car, 2_000_000)
+        self.db.tx_sync(cars.buy_listing, 4, lid)
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM deals WHERE kind='car'").fetchone()[0]), 1)
+        self.assertEqual(len(self.db.read_sync(reputation.pending_reviews, 4)), 1)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
 
 
 class TestFmt(unittest.TestCase):
