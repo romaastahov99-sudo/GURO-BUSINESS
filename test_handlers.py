@@ -32,7 +32,7 @@ from aiogram import types as T  # noqa: E402
 Database = _m("db.connection").Database
 migrate = _m("db.migrations").migrate
 players = _m("game.players")
-HANDLER_NAMES = ["admin", "reputation", "energy", "assets", "events", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
+HANDLER_NAMES = ["admin", "travel", "reputation", "energy", "assets", "events", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
 ROUTERS = [_m("bot.handlers." + n).router for n in HANDLER_NAMES]
 BAD_NAME = "<b>Хакер</b> & Ко"
 
@@ -71,6 +71,7 @@ class Base(unittest.TestCase):
         self.db.tx_sync(_m("game.catalog").seed)
         self.db.tx_sync(_m("game.cars").seed)
         self.db.tx_sync(_m("game.assets").seed)
+        self.db.tx_sync(_m("game.contracts").seed)
         self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=200000 WHERE user_id=1"))
 
     def tearDown(self):
@@ -137,7 +138,7 @@ class TestHandlers(Base):
             markup = [o[2] for o in m.out if o[2]]
             for kb in markup:
                 for b in kb:
-                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:", "carbuyok:", "carsellok:", "carlbuyok:", "carlc:", "astbuyok:", "astuok:", "astsellok:", "astlbuyok:", "astlc:", "astj:", "astc:", "astjc:", "sellgoods", "mkbuyok:", "mkc:", "revs:", "pathc:")):
+                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:", "carbuyok:", "carsellok:", "carlbuyok:", "carlc:", "astbuyok:", "astuok:", "astsellok:", "astlbuyok:", "astlc:", "astj:", "astc:", "astjc:", "sellgoods", "mkbuyok:", "mkc:", "revs:", "pathc:", "trvok:", "ctrok:")):
                         queue.append(b["callback_data"])
         self.assertGreater(len(seen), 15)
 
@@ -948,6 +949,73 @@ class TestHandlers(Base):
                 elif o[0] != "delete":
                     self.assertLessEqual(len(str(o[1])), 4096, data)
         self.assertIsNotNone(_m("bot.media")._find("rep"))
+
+    # ---------- города, поездки, контракты ----------
+    def test_travel_flow_through_telegram(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000 WHERE user_id=1"))
+        self.assertIn("Поездки между городами", texts(self.msg("travel")))
+        c, m = self.cb("trvd:Казань")
+        self.assertIn("нет свободного автомобиля", texts(m))
+        self.cb("carbuyok:lada_granta")
+        c, m = self.cb("trvd:Казань")
+        self.assertIn("Выбери автомобиль", texts(m))
+        self.assertTrue(any("Lada Granta" in b["text"] for o in m.out for b in (o[2] or [])))
+        c, m = self.cb("trvc:Казань:1")
+        self.assertIn("Подтверди поездку", texts(m))
+        c, m = self.cb("trvok:Казань:1")
+        self.assertIn("В пути", texts(m))
+        c, m = self.cb("trvok:Казань:1")
+        self.assertTrue(c.alerts[0][1])                                         # уже в пути
+        c, m = self.cb("cityok:Сочи")
+        self.assertTrue(c.alerts and "в пути" in c.alerts[0][0].lower())
+        self.assertIn("занят", texts(self.msg("carsell", "1 5k")).lower())
+        self.db.tx_sync(lambda c: c.execute("UPDATE trips SET arrives_at=0"))
+        self.assertIn("Ты сейчас: <b>Казань</b>", texts(self.msg("travel")))
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT status FROM cars WHERE id=1").fetchone()[0]), "owned")
+        self.assertIn("Казань", texts(self.cb("trvh")[1]))
+
+    def test_contracts_and_map_screens(self):
+        inv = _m("game.inventory")
+        self.db.tx_sync(inv.add_item, 1, "fuel_industrial", 200)
+        self.assertIn("Контракты города «Москва»", texts(self.msg("contracts")))
+        c, m = self.cb("ctrd:1")
+        self.assertIn("Сдать 200", texts(m))
+        c, m = self.cb("ctrok:1")
+        self.assertIn("Контракты города", texts(m))
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT balance FROM users WHERE user_id=1").fetchone()[0]), 200000 + 6000)
+        c, m = self.cb("ctrok:1")
+        self.assertTrue(c.alerts[0][1])                                         # кулдаун
+        self.assertIn("Формат", texts(self.msg("cdeliver")))
+        c, m = self.cb("cmap")
+        self.assertIn("Карта GURO", texts(m))
+        self.assertIn("Владивосток", texts(m))
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET city='Сочи' WHERE user_id=1"))
+        self.assertIn("«Сочи»", texts(self.msg("contracts")))
+        self.assertIn("только в городе", texts(self.msg("cdeliver", "1")))
+        self.assertIn("Поездка на автомобиле", " ".join(b["text"] for o in self.cb("cities")[1].out for b in (o[2] or [])))
+
+    def test_admin_contract_and_trip_tools(self):
+        self.assertIn("Контракт #", texts(self.msg("ccnew", "test_c|Москва|Тест|res_coal|10|200|rare")))
+        self.assertIn("Формат", texts(self.msg("ccnew", "кривой")))
+        self.assertIn("Готово", texts(self.msg("ccoff", "10")))
+        self.assertIn("Готово", texts(self.msg("ccon", "10")))
+        self.assertIn("Формат", texts(self.msg("tripend")))
+        self.user = FakeUser(9)
+        self.db.tx_sync(players.ensure_user, 9, "x", "Икс")
+        self.assertIn("Недостаточно прав", texts(self.msg("ccnew", "a|Москва|Т|res_coal|1|10|common")))
+
+    def test_travel_screens_fit_limits_and_images(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000, first_name=? WHERE user_id=1", ("<" * 64,)))
+        self.cb("carbuyok:bugatti_chiron")
+        for data in ("trv", "trvd:Владивосток", "trvc:Владивосток:1", "trvh", "ctr", "cmap", "cities"):
+            c, m = self.cb(data)
+            for o in m.out:
+                if o[0] in ("photo", "editmedia"):
+                    self.assertLessEqual(len(o[1]), 1024, data)
+                elif o[0] != "delete":
+                    self.assertLessEqual(len(str(o[1])), 4096, data)
+        for key in ("travel", "contracts"):
+            self.assertIsNotNone(_m("bot.media")._find(key), key)
 
     def test_admin_only_for_admins(self):
         self.user = FakeUser(5)

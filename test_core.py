@@ -1,6 +1,7 @@
 """Тесты ядра (stdlib unittest, без aiogram). Запуск: python -m unittest discover -s tests -v"""
 import gzip
 import os
+import time
 import random
 import sqlite3
 import subprocess
@@ -20,6 +21,9 @@ from guro_db_migrations import LATEST, MIGRATIONS, get_version, migrate
 from guro_errors import GameError
 from guro_fmt import clip, esc, gshort, money, short
 import guro_game_antifraud as antifraud
+import guro_game_cities as cities
+import guro_game_contracts as contracts
+import guro_game_travel as travel
 import guro_game_assets as assets
 import guro_game_auction as auction
 import guro_game_market as market
@@ -49,7 +53,7 @@ import guro_admin_history as history
 import guro_admin_perms as perms
 import guro_admin_service as adm
 import guro_game_economy as economy
-from guro_game_data import ASSET_TYPES, RECIPES, BUSINESSES, COOLDOWN, DEPOSIT_KINDS, LOAN_DAYS, LOAN_RATE_PCT, MAX_OPEN_DEPOSITS
+from guro_game_data import CITIES, CITY_PRICES, CONTRACT_SEEDS, ASSET_TYPES, RECIPES, BUSINESSES, COOLDOWN, DEPOSIT_KINDS, LOAN_DAYS, LOAN_RATE_PCT, MAX_OPEN_DEPOSITS
 
 OLD_SCHEMA = MIGRATIONS[0][2]  # точная схема версии 0.3
 
@@ -66,6 +70,7 @@ class Base(unittest.TestCase):
         self.db.tx_sync(catalog.seed)
         self.db.tx_sync(cars.seed)
         self.db.tx_sync(assets.seed)
+        self.db.tx_sync(contracts.seed)
 
     def tearDown(self):
         self.db.close()
@@ -2326,6 +2331,208 @@ class TestReputation(Base):
         self.db.tx_sync(cars.buy_listing, 4, lid)
         self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM deals WHERE kind='car'").fetchone()[0]), 1)
         self.assertEqual(len(self.db.read_sync(reputation.pending_reviews, 4)), 1)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+
+class FixedRng:
+    def __init__(self, value):
+        self.value = value
+
+    def random(self):
+        return self.value
+
+
+class TestTravelAndContracts(Base):
+    T0 = 30_000_000
+
+    def setUp(self):
+        super().setUp()
+        self.a, self.b = self.user(1, "A"), self.user(2, "B")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000, level=10"))
+
+    def bal(self, u):
+        return self.row(u)["balance"]
+
+    def city(self, u):
+        return self.row(u)["city"]
+
+    def car(self, model="lada_granta", owner=1):
+        return self.db.tx_sync(cars.buy_new, owner, model)
+
+    def test_distances_are_symmetric_and_plausible(self):
+        names = list(CITIES)
+        for x in names:
+            for y in names:
+                if x != y:
+                    self.assertEqual(travel.distance(x, y), travel.distance(y, x))
+                    self.assertGreater(travel.distance(x, y), 100)
+        self.assertTrue(600 < travel.distance("Москва", "Санкт-Петербург") < 900)
+        self.assertGreater(travel.distance("Москва", "Владивосток"), 7000)
+        self.assertEqual(len(names), 7)
+        self.assertTrue(all("region" in v for v in CITIES.values()))
+
+    def test_start_cost_time_lock_and_arrival(self):
+        car = self.car("lada_granta")
+        km = travel.distance("Москва", "Казань")
+        before = self.bal(self.a)
+        tid = self.db.tx_sync(travel.start, self.a, car, "Казань", self.T0, FixedRng(0.5))
+        tr = self.db.read_sync(lambda c: c.execute("SELECT * FROM trips WHERE id=?", (tid,)).fetchone())
+        self.assertEqual((tr["distance"], tr["cost"], tr["event"]), (km, km * 5, "none"))
+        self.assertEqual(tr["arrives_at"] - tr["started_at"], int(km / 170 * 3600))
+        self.assertEqual(self.bal(self.a), before - km * 5)
+        self.assertEqual(self.db.read_sync(cars.get, car)["status"], "travel")
+        # занятый автомобиль и сам игрок в пути
+        spare = self.car("kia_rio")
+        for fn in (lambda c: cars.list_car(c, self.a, car, 5000), lambda c: cars.transfer(c, self.a, self.b, car),
+                   lambda c: auction.create_car(c, self.a, car, 1000, 24, None, None, "", self.T0), lambda c: cities.move(c, self.a, "Сочи"),
+                   lambda c: travel.start(c, self.a, spare, "Сочи", self.T0, FixedRng(0.5)), lambda c: travel.start(c, self.a, car, "Сочи", self.T0)):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(fn)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+        self.assertEqual(self.db.tx_sync(travel.settle_due, tr["arrives_at"] - 1), [])
+        xp0 = self.row(self.a)["xp"]
+        notes = self.db.tx_sync(travel.settle_due, tr["arrives_at"])
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(self.db.tx_sync(travel.settle_due, tr["arrives_at"] + 99), [])           # один раз
+        self.assertEqual((self.city(self.a), self.db.read_sync(cars.get, car)["status"], self.row(self.a)["xp"]), ("Казань", "owned", xp0 + 15))
+        st = self.db.read_sync(counters.all_stats, self.a)
+        self.assertEqual((st["trips_done"], st["km_driven"]), (1, km))
+        self.db.tx_sync(cars.transfer, self.a, self.b, car)                                       # снова свободен
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_faster_class_costs_more_and_rules(self):
+        slow, fast = self.car("lada_granta"), self.car("bugatti_chiron")
+        s = travel.quote(self.db.read_sync(cars.get, slow), "Москва", "Санкт-Петербург")
+        f = travel.quote(self.db.read_sync(cars.get, fast), "Москва", "Санкт-Петербург")
+        self.assertLess(f["seconds"], s["seconds"])
+        self.assertGreater(f["cost"], s["cost"])
+        for args in (("Атлантида",), ("Москва",)):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(travel.start, self.a, slow, args[0], self.T0)
+        other = self.car("kia_rio", 2)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(travel.start, self.a, other, "Казань", self.T0)                         # чужая машина
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=100 WHERE user_id=1"))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(travel.start, self.a, slow, "Владивосток", self.T0)                     # не хватает на топливо
+        self.assertEqual((self.db.read_sync(cars.get, slow)["status"], self.bal(self.a)), ("owned", 100))
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000 WHERE user_id=1"))
+        lid = self.db.tx_sync(cars.list_car, self.a, slow, 5000)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(travel.start, self.a, slow, "Казань", self.T0)                          # на рынке
+
+    def test_trip_events(self):
+        car = self.car("kia_rio")
+        base = travel.quote(self.db.read_sync(cars.get, car), "Москва", "Казань")
+        t1 = self.db.tx_sync(travel.start, self.a, car, "Казань", self.T0, FixedRng(0.01))          # попутчик
+        tr = self.db.read_sync(lambda c: c.execute("SELECT * FROM trips WHERE id=?", (t1,)).fetchone())
+        self.assertEqual((tr["event"], tr["cost"]), ("bonus", base["cost"]))
+        self.db.tx_sync(travel.settle_due, tr["arrives_at"])
+        net = self.db.read_sync(lambda c: c.execute("SELECT SUM(delta) FROM ledger WHERE reason LIKE 'trip%'").fetchone()[0])
+        self.assertEqual(net, -base["cost"] + base["cost"] // 2)
+        t2 = self.db.tx_sync(travel.start, self.a, car, "Москва", self.T0 + 99999, FixedRng(0.05))  # платная трасса
+        tr2 = self.db.read_sync(lambda c: c.execute("SELECT * FROM trips WHERE id=?", (t2,)).fetchone())
+        self.assertEqual((tr2["event"], tr2["cost"]), ("toll", base["cost"] + base["cost"] // 5))
+        self.db.tx_sync(travel.settle_due, tr2["arrives_at"])
+        t3 = self.db.tx_sync(travel.start, self.a, car, "Казань", self.T0 + 300000, FixedRng(0.12))  # затор
+        tr3 = self.db.read_sync(lambda c: c.execute("SELECT * FROM trips WHERE id=?", (t3,)).fetchone())
+        self.assertEqual((tr3["event"], tr3["arrives_at"] - tr3["started_at"]), ("delay", base["seconds"] * 125 // 100))
+
+    def test_race_one_trip_per_player(self):
+        c1, c2 = self.car("kia_rio"), self.car("lada_vesta")
+        ok, barrier = [], threading.Barrier(8)
+
+        def w(i):
+            barrier.wait()
+            try:
+                self.db.tx_sync(travel.start, self.a, [c1, c2][i % 2], "Казань", self.T0, FixedRng(0.5))
+                ok.append(1)
+            except GameError:
+                pass
+        ts = [threading.Thread(target=w, args=(i,)) for i in range(8)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(len(ok), 1)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_regional_prices(self):
+        self.db.tx_sync(inventory.add_item, 1, "res_coal", 100)
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET city='Новосибирск' WHERE user_id=1"))
+        self.assertEqual(self.db.tx_sync(inventory.sell_ores, 1)[0], 100 * 8 * 115 // 100)
+        self.db.tx_sync(inventory.add_item, 1, "gasoline", 10)
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET city='Сочи' WHERE user_id=1"))
+        self.assertEqual(self.db.tx_sync(inventory.sell_goods, 1)[0], 10 * 90 * 115 // 100)
+        self.db.tx_sync(inventory.add_item, 1, "res_coal", 100)
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET city='Москва' WHERE user_id=1"))
+        self.assertEqual(self.db.tx_sync(inventory.sell_ores, 1)[0], 800)                            # базовая цена
+        for city, pr in CITY_PRICES.items():
+            for pct in pr.values():
+                self.assertTrue(90 <= pct <= 115, city)
+
+    def test_contracts_rules_and_balance(self):
+        vals = {r["id"]: r["value"] for r in self.db.read_sync(lambda c: c.execute("SELECT id,value FROM items").fetchall())}
+        for code, city, title, item, qty, reward, rarity in CONTRACT_SEEDS:
+            ratio = reward / (vals[item] * qty)
+            self.assertTrue(1.1 <= ratio <= 1.5, f"{code}: {ratio:.2f}")
+        cid = self.db.read_sync(lambda c: c.execute("SELECT id FROM city_contracts WHERE code='nsk_coal'").fetchone()[0])
+        self.db.tx_sync(inventory.add_item, 1, "res_coal", 800)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(contracts.deliver, 1, cid, self.T0)                                      # не в том городе
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET city='Новосибирск' WHERE user_id=1"))
+        before, xp = self.bal(1), self.row(1)["xp"]
+        res = self.db.tx_sync(contracts.deliver, 1, cid, self.T0)
+        self.assertEqual((res["reward"], self.bal(1), self.db.read_sync(inventory.amount_of, 1, "res_coal"), self.row(1)["xp"]), (4000, before + 4000, 400, xp + 25))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(contracts.deliver, 1, cid, self.T0 + 3600)                               # раз в сутки
+        self.db.tx_sync(contracts.deliver, 1, cid, self.T0 + 86400)
+        self.assertEqual(self.db.read_sync(inventory.amount_of, 1, "res_coal"), 0)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(contracts.deliver, 1, cid, self.T0 + 3 * 86400)                          # нет товара: ничего не списалось
+        self.assertEqual(self.bal(1), before + 8000)
+        listing = self.db.read_sync(contracts.for_city, 1, "Новосибирск", self.T0 + 86400 + 60)
+        self.assertGreater(listing[0]["wait"], 0)
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.db.tx_sync(lambda c: c.execute("DELETE FROM contract_runs"))
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_race_contract_delivered_once(self):
+        cid = self.db.read_sync(lambda c: c.execute("SELECT id FROM city_contracts WHERE code='msk_fuel'").fetchone()[0])
+        self.db.tx_sync(inventory.add_item, 1, "fuel_industrial", 2000)
+        ok, barrier = [], threading.Barrier(8)
+
+        def w():
+            barrier.wait()
+            try:
+                self.db.tx_sync(contracts.deliver, 1, cid, self.T0)
+                ok.append(1)
+            except GameError:
+                pass
+        ts = [threading.Thread(target=w) for _ in range(8)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(len(ok), 1)
+        self.assertEqual(self.db.read_sync(inventory.amount_of, 1, "fuel_industrial"), 1800)
+
+    def test_admin_contract_and_force_trip(self):
+        cid = self.db.tx_sync(adm.contract_create, 99, "t1", "Казань", "Тест", "res_iron", 10, 300, "rare")
+        for bad in (("t1", "Казань", "x", "res_iron", 1, 1, "rare"), ("t2", "Нигде", "x", "res_iron", 1, 1, "rare"), ("t3", "Казань", "x", "нет", 1, 1, "rare"),
+                    ("t4", "Казань", "x", "res_iron", 0, 1, "rare"), ("t5", "Казань", "x", "res_iron", 1, 1, "мифик")):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(adm.contract_create, 99, *bad)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.contract_create, 50, "t6", "Казань", "x", "res_iron", 1, 1, "rare")
+        self.db.tx_sync(adm.contract_toggle, 99, cid, False)
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET city='Казань' WHERE user_id=1"))
+        self.db.tx_sync(inventory.add_item, 1, "res_iron", 10)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(contracts.deliver, 1, cid, self.T0)                                       # отключён
+        car = self.car("kia_rio")
+        tid = self.db.tx_sync(travel.start, 1, car, "Москва", int(time.time()), FixedRng(0.5))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.trip_force, 50, tid, "x")
+        notes = []
+        self.db.tx_sync(adm.trip_force, 99, tid, "застряла", notes)
+        self.assertEqual((self.city(1), self.db.read_sync(cars.get, car)["status"], len(notes)), ("Москва", "owned", 1))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.trip_force, 99, tid, "ещё раз")
         self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
 
 
