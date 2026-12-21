@@ -72,6 +72,10 @@ def integrity_check(conn):
         issues.append(f"Актив {r['id']} помечен как выставленный без объявления")
     for r in conn.execute("SELECT a.id FROM assets a WHERE a.status='auction' AND NOT EXISTS (SELECT 1 FROM auctions x WHERE x.asset_id=a.id AND x.status='active')"):
         issues.append(f"Актив {r['id']} в статусе аукциона без активного лота")
+    for r in conn.execute("SELECT c.id FROM cars c WHERE c.status='travel' AND NOT EXISTS (SELECT 1 FROM trips t WHERE t.car_id=c.id AND t.status='driving')"):
+        issues.append(f"Автомобиль {r['id']} в статусе поездки без активной поездки")
+    for r in conn.execute("SELECT t.id FROM trips t JOIN cars c ON c.id=t.car_id WHERE t.status='driving' AND c.status<>'travel'"):
+        issues.append(f"Поездка {r['id']} идёт, но автомобиль не в статусе поездки")
     for r in conn.execute("SELECT d.id FROM deposits d LEFT JOIN users u ON u.user_id=d.user_id WHERE u.user_id IS NULL"):
         issues.append(f"Вклад {r['id']} без владельца")
     return issues

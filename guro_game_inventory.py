@@ -2,7 +2,7 @@ from guro_errors import GameError
 import guro_game_catalog as catalog
 import guro_game_counters as counters
 import guro_game_progression as progression
-from guro_game_data import XP_SELL
+from guro_game_data import XP_SELL, city_price_pct
 from guro_game_economy import add_money, new_op_id, now, require_user
 
 
@@ -69,6 +69,7 @@ def sell_goods(conn, uid: int, events=None):
 def _sell(conn, uid, category, reason, empty_msg, events):
     sold, total = [], 0
     op = new_op_id()
+    pct = city_price_pct(conn.execute("SELECT city FROM users WHERE user_id=?", (uid,)).fetchone()["city"], category)
     rows = conn.execute(
         "SELECT i.item, i.amount, c.name, c.value FROM inventory i JOIN items c ON c.id=i.item "
         "WHERE i.user_id=? AND i.amount>0 AND c.category=? AND c.sellable=1 AND c.value>0",
@@ -76,8 +77,9 @@ def _sell(conn, uid, category, reason, empty_msg, events):
     ).fetchall()
     for r in rows:
         take_item(conn, uid, r["item"], r["amount"], reason, None, op)
-        sold.append((r["name"], r["amount"], r["amount"] * r["value"]))
-        total += r["amount"] * r["value"]
+        gain = r["amount"] * r["value"] * pct // 100
+        sold.append((r["name"], r["amount"], gain))
+        total += gain
     if total <= 0:
         raise GameError(empty_msg)
     add_money(conn, uid, total, reason)

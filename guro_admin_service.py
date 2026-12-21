@@ -8,6 +8,7 @@ import guro_game_assets as assets
 import guro_game_auction as auction
 import guro_game_cars as cars
 import guro_game_catalog as catalog
+import guro_game_contracts as contracts
 import guro_game_events as events
 import guro_game_inventory as inventory
 import guro_game_levels as levels
@@ -16,6 +17,7 @@ import guro_game_news as news
 import guro_game_penalties as penalties
 import guro_game_reputation as reputation
 import guro_game_settings as settings
+import guro_game_travel as travel
 from guro_game_data import ADMIN_CONFIRM_TTL, ADMIN_MAX_AMOUNT, BUSINESSES, PENALTY_KINDS
 from guro_game_economy import adjust, get_user, new_op_id, now, require_user
 import guro_admin_history as history
@@ -497,6 +499,30 @@ def appeal_resolve(conn, admin_id, appeal_id, accept, delta=0, note="—"):
         reputation.admin_adjust(conn, admin_id, a["user_id"], delta, f"апелляция #{appeal_id}: {note}")
     log(conn, admin_id, role, "appeal_accept" if accept else "appeal_reject", a["user_id"], f"appeal:{appeal_id}", "open", "решена", note)
     return a
+
+
+# ---------- города, поездки, контракты ----------
+def contract_create(conn, admin_id, code, city, title, item_id, qty, reward, rarity):
+    role = perms.require(conn, admin_id, "travel.edit")
+    cid = contracts.create(conn, code, city, title, item_id, qty, reward, rarity)
+    log(conn, admin_id, role, "contract_create", None, f"contract:{cid}", None, f"{city}: {qty}×{item_id} → {reward}")
+    return cid
+
+
+def contract_toggle(conn, admin_id, contract_id, active):
+    role = perms.require(conn, admin_id, "travel.edit")
+    contracts.set_active(conn, contract_id, active)
+    log(conn, admin_id, role, "contract_on" if active else "contract_off", None, f"contract:{contract_id}", None, None)
+
+
+def trip_force(conn, admin_id, trip_id, reason="—", notes=None):
+    role = perms.require(conn, admin_id, "travel.edit")
+    tr = conn.execute("SELECT * FROM trips WHERE id=?", (trip_id,)).fetchone()
+    if tr is None or tr["status"] != "driving":
+        raise GameError("Активная поездка не найдена.")
+    if conn.execute("UPDATE trips SET arrives_at=? WHERE id=? AND status='driving'", (now(), trip_id)).rowcount == 1:
+        travel.settle_due(conn, now(), notes)
+    log(conn, admin_id, role, "trip_force", tr["user_id"], f"trip:{trip_id}", "driving", "arrived", reason)
 
 
 # ---------- роли ----------

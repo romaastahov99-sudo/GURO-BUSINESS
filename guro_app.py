@@ -21,6 +21,7 @@ import guro_game_cars as cars
 import guro_game_events as events
 import guro_game_hall as hall
 import guro_game_news as news
+import guro_game_travel as travel
 
 log = logging.getLogger("guro")
 
@@ -121,7 +122,7 @@ async def backup_loop(bot: Bot, db: Database, settings: Settings) -> None:
 
 COMMANDS = [
     ("me", "👤 Профиль"), ("auction", "🔨 Аукцион"), ("pay", "💸 Перевести деньги"), ("send", "🎁 Передать предмет"),
-    ("transfers", "🧾 История переводов"), ("cars", "🚗 Автомобили"), ("assets", "🏭 Активы"), ("energy", "⚡ Энергетика"), ("rep", "🛡 Репутация"), ("path", "🧭 Путь к уважению"), ("deals", "⭐ Оценить сделки"), ("market", "🏪 Энергорынок"), ("events", "🎉 События"), ("news", "📰 Новости"), ("hall", "🏛 Зал славы"), ("mine", "⛏ Шахта"), ("sell", "📦 Продать руду"),
+    ("transfers", "🧾 История переводов"), ("cars", "🚗 Автомобили"), ("assets", "🏭 Активы"), ("energy", "⚡ Энергетика"), ("rep", "🛡 Репутация"), ("travel", "🚗 Поездки"), ("contracts", "📜 Контракты города"), ("path", "🧭 Путь к уважению"), ("deals", "⭐ Оценить сделки"), ("market", "🏪 Энергорынок"), ("events", "🎉 События"), ("news", "📰 Новости"), ("hall", "🏛 Зал славы"), ("mine", "⛏ Шахта"), ("sell", "📦 Продать руду"),
     ("inventory", "🎒 Инвентарь"), ("business", "🏪 Бизнес"), ("city", "🏙 Города"),
     ("bank", "🏦 Банк"), ("daily", "🎁 Ежедневный бонус"), ("top", "🏆 Рейтинги"),
     ("world", "📊 Статистика мира"), ("menu", "🌐 Главное меню"), ("help", "❓ Помощь"),
@@ -157,6 +158,7 @@ async def world_loop(bot: Bot, db: Database) -> None:
         await asyncio.sleep(30)
         try:
             notes = await db.tx(events.settle_due)
+            notes += await db.tx(travel.settle_due)
             await db.tx(hall.refresh)
             for uid, text in notes:
                 try:

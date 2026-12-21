@@ -633,6 +633,50 @@ CREATE TRIGGER IF NOT EXISTS trg_deals_ro_del BEFORE DELETE ON deals BEGIN SELEC
 CREATE TRIGGER IF NOT EXISTS trg_reviews_no_del BEFORE DELETE ON reviews BEGIN SELECT RAISE(ABORT,'append_only'); END;
 """
 
+V13_TRAVEL = """
+CREATE TABLE IF NOT EXISTS trips(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    car_id INTEGER NOT NULL,
+    from_city TEXT NOT NULL,
+    to_city TEXT NOT NULL,
+    distance INTEGER NOT NULL,
+    cost INTEGER NOT NULL,
+    started_at INTEGER NOT NULL,
+    arrives_at INTEGER NOT NULL,
+    event TEXT NOT NULL DEFAULT 'none',
+    event_amount INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'driving',
+    arrived_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_trips_one_active ON trips(user_id) WHERE status = 'driving';
+CREATE INDEX IF NOT EXISTS idx_trips_user ON trips(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_trips_due ON trips(status, arrives_at);
+CREATE TABLE IF NOT EXISTS city_contracts(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT UNIQUE,
+    city TEXT NOT NULL,
+    title TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    qty INTEGER NOT NULL CHECK(qty > 0),
+    reward INTEGER NOT NULL CHECK(reward > 0),
+    rarity TEXT NOT NULL DEFAULT 'common',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS contract_runs(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    contract_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    city TEXT NOT NULL,
+    reward INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cruns_user ON contract_runs(user_id, contract_id, id);
+CREATE TRIGGER IF NOT EXISTS trg_cruns_ro_upd BEFORE UPDATE ON contract_runs BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_cruns_ro_del BEFORE DELETE ON contract_runs BEGIN SELECT RAISE(ABORT,'append_only'); END;
+"""
+
 MIGRATIONS = [
     (1, "baseline_v0_3", V1_BASELINE),
     (2, "ledger_indexes_guards", V2_LEDGER_GUARDS),
@@ -646,6 +690,7 @@ MIGRATIONS = [
     (10, "assets_production", V10_ASSETS),
     (11, "energy_market", V11_ENERGY),
     (12, "reputation", V12_REP),
+    (13, "travel_contracts", V13_TRAVEL),
 ]
 LATEST = MIGRATIONS[-1][0]
 

@@ -1,10 +1,13 @@
 """Игровые константы. Значения перенесены из версии 0.3 без изменений баланса."""
 
 CITIES = {
-    "Москва": {"cost": 0, "income": 1.0, "desc": "Стартовый город"},
-    "Казань": {"cost": 2500, "income": 1.12, "desc": "Город торговли"},
-    "Санкт-Петербург": {"cost": 5000, "income": 1.25, "desc": "Город больших возможностей"},
-    "Новосибирск": {"cost": 8000, "income": 1.4, "desc": "Промышленный центр"},
+    "Москва": {"cost": 0, "income": 1.0, "desc": "Стартовый город", "region": "Центральный"},
+    "Казань": {"cost": 2500, "income": 1.12, "desc": "Город торговли", "region": "Поволжье"},
+    "Санкт-Петербург": {"cost": 5000, "income": 1.25, "desc": "Город больших возможностей", "region": "Северо-Западный"},
+    "Новосибирск": {"cost": 8000, "income": 1.4, "desc": "Промышленный центр", "region": "Сибирь"},
+    "Екатеринбург": {"cost": 7000, "income": 1.3, "desc": "Столица Урала: заводы и добыча", "region": "Урал"},
+    "Сочи": {"cost": 6000, "income": 1.2, "desc": "Курортный город: премиальные товары", "region": "Юг"},
+    "Владивосток": {"cost": 15000, "income": 1.35, "desc": "Морские ворота на востоке", "region": "Дальний Восток"},
 }
 # Каталог стартовых предметов (id, название, категория, редкость, цена, описание). Источник правды после
 # первого запуска — таблица items в БД (админ может менять цену, флаги, включать и отключать предметы).
@@ -78,10 +81,10 @@ ROLES = ("owner", "chief", "admin", "moderator")
 ROLE_TITLES = {"owner": "Владелец", "chief": "Главный администратор", "admin": "Администратор", "moderator": "Модератор"}
 PERMS = {
     "owner": {"*"},
-    "chief": {"rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
+    "chief": {"travel.edit", "rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
               "penalty.ban", "penalty.freeze", "catalog.edit", "settings.edit", "snapshot", "reset", "flags",
               "stats", "integrity", "backup", "adminlog", "errors"},
-    "admin": {"rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
+    "admin": {"travel.edit", "rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
               "penalty.freeze", "snapshot", "flags", "stats", "integrity", "adminlog", "errors"},
     "moderator": {"rep.edit", "player.view", "history.view", "penalty.warn", "penalty.ban", "penalty.freeze", "flags", "stats"},
 }
@@ -233,3 +236,38 @@ REP_QUESTS = {
     "steady_play": ("Стабильная игра", "Забрать ежедневный бонус 7 раз", 2, 7),
     "clean_trader": ("Надёжный торговец", "Завершить 10 сделок без единой оценки ниже 3 звёзд", 4, 14),
 }
+
+# --- Города, поездки, региональные цены (этап 10) ---
+CITY_COORDS = {"Москва": (55.75, 37.62), "Санкт-Петербург": (59.93, 30.34), "Казань": (55.79, 49.12), "Новосибирск": (55.03, 82.92),
+               "Екатеринбург": (56.84, 60.61), "Сочи": (43.60, 39.73), "Владивосток": (43.12, 131.89)}
+ROAD_FACTOR = 1.2
+COST_PER_KM = {"Эконом": 5, "Средний": 8, "Спорт": 15, "Суперкар": 30, "Гиперкар": 60, "Эксклюзив": 100, "Секретный": 150}
+TRIP_MIN_SECONDS = 600
+TRIP_XP = 15
+# множители NPC-цены продажи по городу и категории предмета (Москва — базовая цена; диапазон 90–115%)
+CITY_PRICES = {
+    "Казань": {"ore": 100, "product": 108},
+    "Санкт-Петербург": {"ore": 95, "product": 106},
+    "Новосибирск": {"ore": 115, "product": 92},
+    "Екатеринбург": {"ore": 110, "product": 100},
+    "Сочи": {"ore": 90, "product": 115},
+    "Владивосток": {"ore": 105, "product": 112},
+}
+CONTRACT_COOLDOWN = 24 * 3600
+CONTRACT_TIERS = {"common": 1, "rare": 2, "epic": 3, "legendary": 5}
+# code, город, название, предмет, кол-во, награда G, редкость
+CONTRACT_SEEDS = [
+    ("msk_fuel", "Москва", "Снабжение столицы", "fuel_industrial", 200, 6_000, "common"),
+    ("msk_crown", "Москва", "Заказ для ювелирного дома", "jewelry_diamond", 50, 48_000, "legendary"),
+    ("spb_iron", "Санкт-Петербург", "Судоремонтная верфь", "res_iron", 100, 2_500, "common"),
+    ("kzn_parts", "Казань", "Автозавод Поволжья", "parts_metal", 40, 3_600, "common"),
+    ("nsk_coal", "Новосибирск", "Угольная теплоэлектростанция", "res_coal", 400, 4_000, "common"),
+    ("ekb_iron", "Екатеринбург", "Металлургический комбинат", "res_iron", 300, 7_500, "common"),
+    ("ekb_gold", "Екатеринбург", "Золотой запас банка", "bar_gold", 20, 7_000, "rare"),
+    ("sochi_jewel", "Сочи", "Курортные бутики", "jewelry_diamond", 5, 4_500, "epic"),
+    ("vvo_oil", "Владивосток", "Портовый терминал", "crude_oil", 500, 25_000, "rare"),
+]
+
+
+def city_price_pct(city: str, category: str) -> int:
+    return CITY_PRICES.get(city, {}).get(category, 100)

@@ -55,6 +55,9 @@ def cities_kb(current: str):
     for name, spec in CITIES.items():
         if name != current:
             kb.button(text=f"Переехать: {name} ({money(spec['cost'])})", callback_data=f"city:{name}")
+    kb.button(text="🚗 Поездка на автомобиле", callback_data="trv")
+    kb.button(text="📜 Контракты города", callback_data="ctr")
+    kb.button(text="🗺 Карта и цены", callback_data="cmap")
     kb.button(text="⬅️ Меню", callback_data="home")
     kb.adjust(1)
     return kb.as_markup()
