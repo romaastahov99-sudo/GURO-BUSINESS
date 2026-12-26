@@ -18,6 +18,7 @@ from guro_db_package import Database
 from guro_db_backup import backup_verified, gzip_copy, rotate
 import guro_game_auction as auction
 import guro_game_cars as cars
+import guro_game_corps as corps
 import guro_game_events as events
 import guro_game_hall as hall
 import guro_game_news as news
@@ -122,7 +123,7 @@ async def backup_loop(bot: Bot, db: Database, settings: Settings) -> None:
 
 COMMANDS = [
     ("me", "👤 Профиль"), ("auction", "🔨 Аукцион"), ("pay", "💸 Перевести деньги"), ("send", "🎁 Передать предмет"),
-    ("transfers", "🧾 История переводов"), ("cars", "🚗 Автомобили"), ("assets", "🏭 Активы"), ("energy", "⚡ Энергетика"), ("rep", "🛡 Репутация"), ("travel", "🚗 Поездки"), ("contracts", "📜 Контракты города"), ("path", "🧭 Путь к уважению"), ("deals", "⭐ Оценить сделки"), ("market", "🏪 Энергорынок"), ("events", "🎉 События"), ("news", "📰 Новости"), ("hall", "🏛 Зал славы"), ("mine", "⛏ Шахта"), ("sell", "📦 Продать руду"),
+    ("transfers", "🧾 История переводов"), ("cars", "🚗 Автомобили"), ("assets", "🏭 Активы"), ("energy", "⚡ Энергетика"), ("rep", "🛡 Репутация"), ("corp", "👥 Корпорация"), ("travel", "🚗 Поездки"), ("contracts", "📜 Контракты города"), ("path", "🧭 Путь к уважению"), ("deals", "⭐ Оценить сделки"), ("market", "🏪 Энергорынок"), ("events", "🎉 События"), ("news", "📰 Новости"), ("hall", "🏛 Зал славы"), ("mine", "⛏ Шахта"), ("sell", "📦 Продать руду"),
     ("inventory", "🎒 Инвентарь"), ("business", "🏪 Бизнес"), ("city", "🏙 Города"),
     ("bank", "🏦 Банк"), ("daily", "🎁 Ежедневный бонус"), ("top", "🏆 Рейтинги"),
     ("world", "📊 Статистика мира"), ("menu", "🌐 Главное меню"), ("help", "❓ Помощь"),
@@ -159,6 +160,7 @@ async def world_loop(bot: Bot, db: Database) -> None:
         try:
             notes = await db.tx(events.settle_due)
             notes += await db.tx(travel.settle_due)
+            notes += await db.tx(corps.settle_weekly)
             await db.tx(hall.refresh)
             for uid, text in notes:
                 try:

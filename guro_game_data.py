@@ -81,10 +81,10 @@ ROLES = ("owner", "chief", "admin", "moderator")
 ROLE_TITLES = {"owner": "Владелец", "chief": "Главный администратор", "admin": "Администратор", "moderator": "Модератор"}
 PERMS = {
     "owner": {"*"},
-    "chief": {"travel.edit", "rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
+    "chief": {"corp.edit", "travel.edit", "rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
               "penalty.ban", "penalty.freeze", "catalog.edit", "settings.edit", "snapshot", "reset", "flags",
               "stats", "integrity", "backup", "adminlog", "errors"},
-    "admin": {"travel.edit", "rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
+    "admin": {"corp.edit", "travel.edit", "rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
               "penalty.freeze", "snapshot", "flags", "stats", "integrity", "adminlog", "errors"},
     "moderator": {"rep.edit", "player.view", "history.view", "penalty.warn", "penalty.ban", "penalty.freeze", "flags", "stats"},
 }
@@ -271,3 +271,26 @@ CONTRACT_SEEDS = [
 
 def city_price_pct(city: str, category: str) -> int:
     return CITY_PRICES.get(city, {}).get(category, 100)
+
+# --- Корпорации (этап 11) ---
+CORP_CREATE_COST = 1_000_000
+CORP_MIN_LEVEL = 5
+CORP_MIN_REP = 40
+CORP_LOGOS = ("🦅", "🐺", "🦁", "🐉", "⚡", "🔥", "💎", "🚀", "🏛", "⚓")
+CORP_BASE_MEMBERS = 10
+CORP_MEMBERS_PER_LEVEL = 5
+CORP_MAX_LEVEL = 10
+CORP_LEAVE_COOLDOWN = 24 * 3600
+CORP_INVITE_TTL = 3 * 86400
+CORP_ROLES = {"president": 5, "vice": 4, "director": 3, "manager": 2, "member": 1}
+CORP_ROLE_TITLES = {"president": "Президент", "vice": "Вице-президент", "director": "Директор", "manager": "Менеджер", "member": "Участник"}
+CORP_DEPOSIT_STEPS = (10_000, 100_000, 1_000_000)
+CORP_MIN_CHAMP_MEMBERS = 3
+CORP_CHAMP_REWARDS = (2_000_000, 1_000_000, 500_000)
+CORP_CHAMP_KEYS = ("income_collected", "ore_sold_value")
+# квест: (название, ключ счётчика, цель на одного участника, базовая награда в казну, награда за участника)
+CORP_QUESTS = {
+    "mine": ("Корпоративная добыча", "mined_total", 150, 300_000, 20_000),
+    "trade": ("Корпоративная торговля", "deals_done", 3, 400_000, 25_000),
+    "earn": ("Корпоративный доход", "income_collected", 5_000, 500_000, 30_000),
+}

@@ -21,6 +21,7 @@ from guro_db_migrations import LATEST, MIGRATIONS, get_version, migrate
 from guro_errors import GameError
 from guro_fmt import clip, esc, gshort, money, short
 import guro_game_antifraud as antifraud
+import guro_game_corps as corps
 import guro_game_cities as cities
 import guro_game_contracts as contracts
 import guro_game_travel as travel
@@ -2534,6 +2535,274 @@ class TestTravelAndContracts(Base):
         with self.assertRaises(GameError):
             self.db.tx_sync(adm.trip_force, 99, tid, "ещё раз")
         self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+
+class TestCorps(Base):
+    def setUp(self):
+        super().setUp()
+        for i in range(1, 9):
+            self.user(i, f"П{i}")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000, level=10"))
+        self.t = int(time.time())
+        self.old = self.t - 3 * 86400                                          # вступили давно: сегодняшние действия считаются
+
+    def bal(self, u):
+        return self.row(u)["balance"]
+
+    def new(self, uid=1, name="Альфа Групп", logo="🦅"):
+        return self.db.tx_sync(corps.create, uid, name, "тест", logo, self.old)
+
+    def join(self, cid, uid, leader=1):
+        iid = self.db.tx_sync(corps.invite, leader, uid, self.old)
+        self.db.tx_sync(corps.respond_invite, uid, iid, True, self.old)
+
+    def treasury(self, cid):
+        return self.db.read_sync(corps.get, cid)["treasury"]
+
+    def test_create_rules(self):
+        cid = self.new()
+        c = self.db.read_sync(corps.get, cid)
+        self.assertEqual((c["name"], c["president_id"], c["logo"], c["level"], c["treasury"]), ("Альфа Групп", 1, "🦅", 1, 0))
+        self.assertEqual(self.bal(1), 1000000000 - 1_000_000)
+        for uid, name, logo in ((2, "ab", "🏛"), (2, "альфа ГРУПП", "🏛"), (2, "x" * 30, "🏛"), (2, "Хорошее имя", "👾"), (1, "Другая", "🏛")):
+            with self.assertRaises(GameError, msg=name):
+                self.db.tx_sync(corps.create, uid, name, "", logo)
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET level=2 WHERE user_id=2"))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.create, 2, "Бета Групп")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET level=10, balance=5 WHERE user_id=2"))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.create, 2, "Бета Групп")
+        self.assertEqual(self.bal(2), 5)
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000 WHERE user_id=2"))
+        self.db.tx_sync(adm.rep_adjust, 99, 2, -40, "тест")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.create, 2, "Бета Групп")
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_invites_requests_leave_kick_roles(self):
+        cid = self.new()
+        iid = self.db.tx_sync(corps.invite, 1, 2, self.old)
+        for args in ((1, 2), (3, 4)):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(corps.invite, *args, self.old)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.respond_invite, 3, iid, True, self.old)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.respond_invite, 2, iid, True, self.old + 4 * 86400)
+        iid = self.db.tx_sync(corps.invite, 1, 2, self.old + 5 * 86400)
+        self.db.tx_sync(corps.respond_invite, 2, iid, True, self.old + 5 * 86400)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.respond_invite, 2, iid, True, self.old + 5 * 86400)
+        rid = self.db.tx_sync(corps.request_join, 3, cid, "возьмите", self.old)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.request_join, 3, cid, "", self.old)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.respond_request, 2, rid, True)
+        self.db.tx_sync(corps.set_role, 1, 2, "manager")
+        self.assertEqual(self.db.tx_sync(corps.respond_request, 2, rid, True, self.old), 3)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.set_role, 2, 3, "director")
+        self.db.tx_sync(corps.set_role, 1, 3, "director")
+        for target in (1, 3):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(corps.kick, 3, target)
+        self.db.tx_sync(corps.kick, 3, 2)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.invite, 1, 2, self.t)                                 # кулдаун
+        self.db.tx_sync(corps.invite, 1, 2, self.t + 2 * 86400)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.leave, 1)
+        self.db.tx_sync(corps.leave, 3, self.t)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.request_join, 3, cid, "", self.t + 60)
+        rid = self.db.tx_sync(corps.request_join, 3, cid, "", self.t + 90000)
+        self.db.tx_sync(corps.respond_request, 1, rid, True, self.t + 90000)
+        self.db.tx_sync(corps.transfer_presidency, 1, 3)
+        self.assertEqual((self.db.read_sync(corps.membership, 3)["role"], self.db.read_sync(corps.membership, 1)["role"], self.db.read_sync(corps.get, cid)["president_id"]),
+                         ("president", "vice", 3))
+
+    def test_member_cap_and_one_corp_per_user(self):
+        cid = self.new()
+        for uid in range(2, 9):
+            self.join(cid, uid)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.create, 2, "Бета Групп")
+        for uid in (9, 10, 11):
+            self.user(uid, f"П{uid}")
+        self.join(cid, 9)
+        self.join(cid, 10)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.invite, 1, 11, self.old)                              # предел 10 на 1 уровне
+
+    def test_treasury_upgrade_businesses_and_log(self):
+        cid = self.new()
+        self.join(cid, 2)
+        self.db.tx_sync(corps.deposit, 2, 5_000_000, self.old)
+        self.db.tx_sync(corps.deposit, 1, 100_000, self.old)
+        self.assertEqual(self.treasury(cid), 5_100_000)
+        for fn in (lambda c: corps.deposit(c, 2, 0), lambda c: corps.upgrade(c, 2), lambda c: corps.buy_business(c, 2, "Ларёк")):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(fn)
+        self.assertEqual(self.db.tx_sync(corps.upgrade, 1, self.old), 2)
+        self.assertEqual(self.treasury(cid), 4_100_000)
+        for name in ("Ларёк", "Магазин", "Ларёк", "Ларёк"):
+            self.db.tx_sync(corps.buy_business, 1, name, self.old)
+        for name in ("Ларёк", "Нет"):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(corps.buy_business, 1, name, self.old)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.collect_businesses, 1, self.old + 10)
+        t_after = self.old + 5 * 3600
+        self.assertEqual(self.db.tx_sync(corps.collect_businesses, 1, t_after), 5 * (180 + 850 + 180 + 180))
+        biz = self.db.read_sync(corps.businesses_of, cid, t_after)
+        before = self.treasury(cid)
+        self.assertEqual(self.db.tx_sync(corps.sell_business, 1, biz[0]["id"]), 1050)
+        self.assertEqual(self.treasury(cid), before + 1050)
+        for sql in ("UPDATE corporations SET treasury=-1", "DELETE FROM corp_log", "UPDATE corp_log SET amount=1"):
+            with self.assertRaises(sqlite3.DatabaseError):
+                self.db.tx_sync(lambda c, q=sql: c.execute(q))
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+        self.db.tx_sync(lambda c: c.execute("UPDATE corporations SET treasury=treasury+7"))
+        self.assertTrue(any("казна" in i for i in self.db.read_sync(antifraud.integrity_check)))
+
+    def test_upgrade_needs_treasury_and_max_level(self):
+        cid = self.new()
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.upgrade, 1)
+        self.db.tx_sync(corps.deposit, 1, 500_000_000, self.old)
+        for lvl in range(2, 11):
+            self.assertEqual(self.db.tx_sync(corps.upgrade, 1), lvl)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.upgrade, 1)
+
+    def test_disband_distribution_and_name_reuse(self):
+        cid = self.new()
+        for uid in (2, 3):
+            self.join(cid, uid)
+        self.db.tx_sync(corps.deposit, 1, 100_001, self.old)
+        self.db.tx_sync(corps.deposit, 2, 200_001, self.old)
+        before = {u: self.bal(u) for u in (1, 2, 3)}
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.disband, 2)
+        self.assertEqual(self.db.tx_sync(corps.disband, 1), 300_002)
+        gains = [self.bal(u) - before[u] for u in (1, 2, 3)]
+        self.assertEqual(gains, [100_001, 200_001, 0])
+        self.assertIsNone(self.db.read_sync(corps.membership, 2))
+        self.assertEqual(self.db.read_sync(corps.get, cid)["status"], "disbanded")
+        self.new(1, "Альфа Групп")                                                      # название свободно
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_disband_blocked_by_businesses_and_admin_force(self):
+        cid = self.new()
+        self.db.tx_sync(corps.deposit, 1, 100_000, self.old)
+        self.db.tx_sync(corps.buy_business, 1, "Ларёк", self.old)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.disband, 1)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.corp_disband_admin, 99, cid, "—")
+        self.db.tx_sync(corps.sell_business, 1, self.db.read_sync(corps.businesses_of, cid)[0]["id"])
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.corp_disband_admin, 5, cid, "нарушение")
+        self.assertGreater(self.db.tx_sync(adm.corp_disband_admin, 99, cid, "нарушение правил"), 0)
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT action FROM admin_log ORDER BY id DESC LIMIT 1").fetchone()[0]), "corp_disband")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.corp_disband_admin, 99, cid, "ещё раз")
+
+    def test_weekly_quests_count_only_after_join_day(self):
+        cid = self.new()
+        self.join(cid, 2)
+        self.join(cid, 3)
+        self.db.tx_sync(corps.set_role, 1, 3, "director")
+        q = {x["quest"]: x for x in self.db.read_sync(corps.quests_status, cid, self.t)}
+        self.assertEqual((q["mine"]["target"], q["mine"]["progress"]), (450, 0))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.claim_quest, 1, "mine", self.t)
+        for uid in (1, 2, 3):
+            self.db.tx_sync(counters.bump, uid, "mined_total", 150)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.claim_quest, 2, "mine", self.t)                       # участник
+        before = self.treasury(cid)
+        self.assertEqual(self.db.tx_sync(corps.claim_quest, 3, "mine", self.t), 360_000)
+        self.assertEqual(self.treasury(cid), before + 360_000)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(corps.claim_quest, 1, "mine", self.t)                       # раз в неделю
+        late = self.db.tx_sync(corps.create, 5, "Дельта Групп", "", "🏛", self.t)
+        self.db.tx_sync(counters.bump, 5, "mined_total", 500)
+        self.assertEqual({x["quest"]: x for x in self.db.read_sync(corps.quests_status, late, self.t)}["mine"]["progress"], 0)
+
+    def test_weekly_championship_settles_once(self):
+        a = self.new(1, "Альфа Групп")
+        for u in (2, 3):
+            self.join(a, u)
+        b = self.db.tx_sync(corps.create, 4, "Бета Групп", "", "🔥", self.old)
+        for u in (5, 6):
+            self.join(b, u, leader=4)
+        small = self.db.tx_sync(corps.create, 7, "Малая Групп", "", "💎", self.old)
+        self.db.tx_sync(lambda c: c.execute("UPDATE corp_members SET joined_at=?", (self.t - 30 * 86400,)))
+        prev = corps.week_day(self.t) - 7
+        self.db.tx_sync(lambda c: c.execute("INSERT INTO stat_daily(user_id,day,key,value) VALUES(2,?,'income_collected',5000),(5,?,'ore_sold_value',9000),(7,?,'income_collected',99999)",
+                                            (prev + 1, prev + 2, prev + 1)))
+        notes = self.db.tx_sync(corps.settle_weekly, self.t)
+        board = self.db.read_sync(corps.weekly_board, 5)[1]
+        self.assertEqual([(r["name"], r["place"], r["score"], r["reward"]) for r in board], [("Бета Групп", 1, 9000, 2_000_000), ("Альфа Групп", 2, 5000, 1_000_000)])
+        self.assertEqual((self.treasury(b), self.treasury(a), self.treasury(small), len(notes)), (2_000_000, 1_000_000, 0, 6))
+        self.assertEqual(self.db.tx_sync(corps.settle_weekly, self.t), [])
+        self.assertEqual(self.treasury(b), 2_000_000)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.db.tx_sync(lambda c: c.execute("UPDATE corp_weekly SET reward=1"))
+
+    def test_week_day_is_monday(self):
+        import datetime
+        for ts in (self.t, self.t - 86400 * 3, 1_700_000_000):
+            d = datetime.datetime.fromtimestamp(corps.week_day(ts) * 86400, tz=datetime.timezone.utc)
+            self.assertEqual(d.weekday(), 0)
+
+    def test_corp_reputation_ceiling_and_ranking(self):
+        def rep(c, uid, v):
+            c.execute("INSERT OR REPLACE INTO reputation(user_id,score,updated_at) VALUES(?,?,0)", (uid, v))
+        cid = self.new()
+        self.db.tx_sync(rep, 1, 95)
+        self.assertEqual(self.db.read_sync(corps.corp_reputation, cid, self.t), 60)     # новая (3 дня) и маленькая
+        for u in (2, 3, 4, 5):
+            self.join(cid, u)
+        for u in (1, 2, 3, 4, 5):
+            self.db.tx_sync(rep, u, 100)
+        self.assertEqual(self.db.read_sync(corps.corp_reputation, cid, self.t), 80)     # 5 участников, но младше недели
+        self.assertEqual(self.db.read_sync(corps.corp_reputation, cid, self.t + 7 * 86400), 100)
+        self.db.tx_sync(corps.deposit, 1, 50_000, self.old)
+        for kind in ("treasury", "members", "level", "contrib", "business"):
+            self.assertEqual(self.db.read_sync(corps.ranking, kind, 10)[0]["id"], cid, kind)
+
+    def test_race_same_name_and_double_accept(self):
+        ok, barrier = [], threading.Barrier(6)
+
+        def w(i):
+            barrier.wait()
+            try:
+                self.db.tx_sync(corps.create, 1 + i, "Гонка Групп", "", "🏛", self.old)
+                ok.append(1)
+            except GameError:
+                pass
+        ts = [threading.Thread(target=w, args=(i,)) for i in range(6)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(len(ok), 1)
+        row = self.db.read_sync(lambda c: c.execute("SELECT id, president_id FROM corporations").fetchone())
+        target = 8 if row["president_id"] != 8 else 7
+        iid = self.db.tx_sync(corps.invite, row["president_id"], target, self.old)
+        ok2, barrier2 = [], threading.Barrier(6)
+
+        def v():
+            barrier2.wait()
+            try:
+                self.db.tx_sync(corps.respond_invite, target, iid, True, self.old)
+                ok2.append(1)
+            except GameError:
+                pass
+        ts = [threading.Thread(target=v) for _ in range(6)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual((len(ok2), self.db.read_sync(corps.count, row["id"])), (1, 2))
 
 
 class TestFmt(unittest.TestCase):

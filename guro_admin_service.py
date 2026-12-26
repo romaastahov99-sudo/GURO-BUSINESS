@@ -9,6 +9,7 @@ import guro_game_auction as auction
 import guro_game_cars as cars
 import guro_game_catalog as catalog
 import guro_game_contracts as contracts
+import guro_game_corps as corps
 import guro_game_events as events
 import guro_game_inventory as inventory
 import guro_game_levels as levels
@@ -523,6 +524,24 @@ def trip_force(conn, admin_id, trip_id, reason="—", notes=None):
     if conn.execute("UPDATE trips SET arrives_at=? WHERE id=? AND status='driving'", (now(), trip_id)).rowcount == 1:
         travel.settle_due(conn, now(), notes)
     log(conn, admin_id, role, "trip_force", tr["user_id"], f"trip:{trip_id}", "driving", "arrived", reason)
+
+
+# ---------- корпорации ----------
+def corp_info(conn, admin_id, corp_id):
+    perms.require(conn, admin_id, "corp.edit")
+    c = corps.get(conn, corp_id)
+    if c is None:
+        raise GameError("Корпорация не найдена.")
+    return c, corps.members(conn, corp_id), corps.log_page(conn, corp_id, 8)
+
+
+def corp_disband_admin(conn, admin_id, corp_id, reason):
+    role = perms.require(conn, admin_id, "corp.edit")
+    if not reason or reason == "—":
+        raise GameError("Укажи причину.")
+    paid = corps.disband(conn, admin_id, corp_id=corp_id, forced=True)
+    log(conn, admin_id, role, "corp_disband", None, f"corp:{corp_id}", "active", "disbanded", reason)
+    return paid
 
 
 # ---------- роли ----------

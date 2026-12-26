@@ -677,6 +677,100 @@ CREATE TRIGGER IF NOT EXISTS trg_cruns_ro_upd BEFORE UPDATE ON contract_runs BEG
 CREATE TRIGGER IF NOT EXISTS trg_cruns_ro_del BEFORE DELETE ON contract_runs BEGIN SELECT RAISE(ABORT,'append_only'); END;
 """
 
+V14_CORPS = """
+CREATE TABLE IF NOT EXISTS stat_daily(
+    user_id INTEGER NOT NULL,
+    day INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    value INTEGER NOT NULL,
+    PRIMARY KEY(user_id, day, key)
+);
+CREATE INDEX IF NOT EXISTS idx_statdaily_day ON stat_daily(day, key);
+CREATE TABLE IF NOT EXISTS corporations(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL COLLATE NOCASE,
+    description TEXT NOT NULL DEFAULT '',
+    logo TEXT NOT NULL DEFAULT '🏛',
+    level INTEGER NOT NULL DEFAULT 1,
+    treasury INTEGER NOT NULL DEFAULT 0 CHECK(treasury >= 0),
+    president_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_corp_name_active ON corporations(name) WHERE status = 'active';
+CREATE TABLE IF NOT EXISTS corp_members(
+    user_id INTEGER PRIMARY KEY,
+    corp_id INTEGER NOT NULL,
+    role TEXT NOT NULL DEFAULT 'member',
+    joined_at INTEGER NOT NULL,
+    contributed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_corpmembers_corp ON corp_members(corp_id);
+CREATE TABLE IF NOT EXISTS corp_invites(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    corp_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    invited_by INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_corp_invite_pending ON corp_invites(corp_id, user_id) WHERE status = 'pending';
+CREATE TABLE IF NOT EXISTS corp_requests(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    corp_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    text TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_corp_request_pending ON corp_requests(corp_id, user_id) WHERE status = 'pending';
+CREATE TABLE IF NOT EXISTS corp_log(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    corp_id INTEGER NOT NULL,
+    user_id INTEGER,
+    kind TEXT NOT NULL,
+    amount INTEGER NOT NULL DEFAULT 0,
+    treasury_after INTEGER,
+    note TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_corplog_corp ON corp_log(corp_id, id);
+CREATE TABLE IF NOT EXISTS corp_businesses(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    corp_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    last_claim INTEGER NOT NULL,
+    bought_by INTEGER,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_corpbiz_corp ON corp_businesses(corp_id);
+CREATE TABLE IF NOT EXISTS corp_quest_claims(
+    corp_id INTEGER NOT NULL,
+    week_start INTEGER NOT NULL,
+    quest TEXT NOT NULL,
+    claimed_by INTEGER,
+    reward INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(corp_id, week_start, quest)
+);
+CREATE TABLE IF NOT EXISTS corp_weekly(
+    week_start INTEGER NOT NULL,
+    corp_id INTEGER NOT NULL,
+    score INTEGER NOT NULL,
+    place INTEGER NOT NULL,
+    reward INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(week_start, corp_id)
+);
+CREATE TABLE IF NOT EXISTS corp_cooldowns(
+    user_id INTEGER PRIMARY KEY,
+    until INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS trg_corplog_ro_upd BEFORE UPDATE ON corp_log BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_corplog_ro_del BEFORE DELETE ON corp_log BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_corpweekly_ro_upd BEFORE UPDATE ON corp_weekly BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_corpclaims_ro_del BEFORE DELETE ON corp_quest_claims BEGIN SELECT RAISE(ABORT,'append_only'); END;
+"""
+
 MIGRATIONS = [
     (1, "baseline_v0_3", V1_BASELINE),
     (2, "ledger_indexes_guards", V2_LEDGER_GUARDS),
@@ -691,6 +785,7 @@ MIGRATIONS = [
     (11, "energy_market", V11_ENERGY),
     (12, "reputation", V12_REP),
     (13, "travel_contracts", V13_TRAVEL),
+    (14, "corporations", V14_CORPS),
 ]
 LATEST = MIGRATIONS[-1][0]
 

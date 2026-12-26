@@ -147,6 +147,7 @@ ADMIN_HELP = (
     "/newspost Заголовок|Текст · /newshide ID\n"
     "/giveasset ID ТИП · /takeasset НОМЕР [ID_кому] · /assettypes · /newasset id|Название|редкость|цена|содержание|доход_в_час|лимит · /assetset ТИП поле значение\n"
     "/mkcancel НОМЕР [причина] — снять предложение энергорынка\n"
+    "/acorpinfo НОМЕР · /acorpdisband НОМЕР причина\n"
     "/ccnew код|Город|Название|предмет|кол-во|награда|редкость · /ccoff НОМЕР · /ccon НОМЕР · /tripend НОМЕР_ПОЕЗДКИ\n"
     "/repadjust ID ±N причина · /repinfo ID · /revdel НОМЕР причина · /appeals · /appealdo НОМЕР accept|reject [±N] комментарий\n"
     "/backup — прислать проверенную копию базы · /dbinfo — сведения о базе и копиях · /restoredb — восстановить базу из файла (только владелец)"

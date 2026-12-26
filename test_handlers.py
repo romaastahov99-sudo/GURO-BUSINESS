@@ -32,7 +32,7 @@ from aiogram import types as T  # noqa: E402
 Database = _m("db.connection").Database
 migrate = _m("db.migrations").migrate
 players = _m("game.players")
-HANDLER_NAMES = ["admin", "travel", "reputation", "energy", "assets", "events", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
+HANDLER_NAMES = ["admin", "corps", "travel", "reputation", "energy", "assets", "events", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
 ROUTERS = [_m("bot.handlers." + n).router for n in HANDLER_NAMES]
 BAD_NAME = "<b>Хакер</b> & Ко"
 
@@ -138,7 +138,7 @@ class TestHandlers(Base):
             markup = [o[2] for o in m.out if o[2]]
             for kb in markup:
                 for b in kb:
-                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:", "carbuyok:", "carsellok:", "carlbuyok:", "carlc:", "astbuyok:", "astuok:", "astsellok:", "astlbuyok:", "astlc:", "astj:", "astc:", "astjc:", "sellgoods", "mkbuyok:", "mkc:", "revs:", "pathc:", "trvok:", "ctrok:")):
+                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:", "carbuyok:", "carsellok:", "carlbuyok:", "carlc:", "astbuyok:", "astuok:", "astsellok:", "astlbuyok:", "astlc:", "astj:", "astc:", "astjc:", "sellgoods", "mkbuyok:", "mkc:", "revs:", "pathc:", "trvok:", "ctrok:", "corpd:", "corpuok", "corpleaveok", "corpdisok", "corpbb:", "corpbc", "corpbs:", "corpiy:", "corpin:", "corpry:", "corprn:", "corpqc:")):
                         queue.append(b["callback_data"])
         self.assertGreater(len(seen), 15)
 
@@ -1016,6 +1016,85 @@ class TestHandlers(Base):
                     self.assertLessEqual(len(str(o[1])), 4096, data)
         for key in ("travel", "contracts"):
             self.assertIsNotNone(_m("bot.media")._find(key), key)
+
+    # ---------- корпорации ----------
+    def _rich(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000000, level=10"))
+
+    def test_corp_create_invite_accept_and_treasury(self):
+        bob = self._second()
+        self._rich()
+        self.assertIn("без корпорации", texts(self.msg("corp")))
+        self.assertIn("Формат", texts(self.msg("corpnew")))
+        self.assertIn("Корпорация создана", texts(self.msg("corpnew", "Альфа Групп|Лучшие|🦅")))
+        self.assertIn("Альфа Групп", texts(self.msg("corp")))
+        m = T.Message("/corpinvite", self.user, reply_to=T.Message("x", bob))
+        call(self.handler("message", "corpinvite"), m, db=self.db)
+        self.assertIn("Приглашение отправлено", texts(m))
+        owner = self.user
+        self.user = bob
+        c, m = self.cb("corpinv")
+        self.assertIn("Альфа Групп", " ".join(b["text"] for o in m.out for b in (o[2] or [])))
+        c, m = self.cb("corpiy:1")
+        self.assertIn("Участников: 2", texts(m))
+        self.assertIn("Внесено", texts(self.msg("corpdeposit", "200k")))
+        c, m = self.cb("corpd:100000")
+        self.assertIn("Казна", texts(m))
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT treasury FROM corporations").fetchone()[0]), 300_000)
+        c, m = self.cb("corpu")
+        self.assertIn("Улучшить корпорацию", texts(m))
+        c, m = self.cb("corpuok")
+        self.assertTrue(c.alerts[0][1])                                          # участник не может улучшать
+        self.user = owner
+        for data in ("corpm", "corpdep", "corpb", "corpq", "corplog", "corpr", "corpt:treasury", "corpt:members", "corpu"):
+            c, m = self.cb(data)
+            self.assertFalse(c.alerts and c.alerts[0][1], data)
+        c, m = self.cb("corpbb:Ларёк")
+        self.assertIn("Ларёк", texts(m))
+        c, m = self.cb("corpleaveok")
+        self.assertIn("Президент не может", c.alerts[0][0])                         # президент выйти не может
+        self.assertIn("Покинуть", texts(self.cb("corpleave")[1]))
+
+    def test_corp_requests_roles_leave_and_disband(self):
+        bob = self._second()
+        self._rich()
+        self.msg("corpnew", "Бета Групп||🔥")
+        owner = self.user
+        self.user = bob
+        self.assertIn("Заявка отправлена", texts(self.msg("corpjoin", "1 возьмите меня")))
+        self.user = owner
+        c, m = self.cb("corpr")
+        self.assertIn("Заявки на вступление", texts(m))
+        c, m = self.cb("corpry:1")
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM corp_members").fetchone()[0]), 2)
+        self.assertIn("Должность изменена", texts(self.msg("corprole", "2 director")))
+        self.assertIn("Описание обновлено", texts(self.msg("corpdesc", "Новое описание")))
+        self.assertIn("Президентство передано", texts(self.msg("corppresident", "2")))
+        c, m = self.cb("corpleaveok")
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM corp_members").fetchone()[0]), 1)
+        self.user = bob
+        self.assertIn("Распустить", texts(self.cb("corpdis")[1]))
+        self.cb("corpdisok")
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT status FROM corporations").fetchone()[0]), "disbanded")
+
+    def test_corp_admin_and_limits(self):
+        self._rich()
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET first_name=? WHERE user_id=1", ("<" * 64,)))
+        self.msg("corpnew", "Гамма Групп|" + "описание " * 30)
+        for data in ("corp", "corpm", "corpb", "corpq", "corplog", "corpt:business", "corpdep", "corpinv"):
+            c, m = self.cb(data)
+            for o in m.out:
+                if o[0] in ("photo", "editmedia"):
+                    self.assertLessEqual(len(o[1]), 1024, data)
+                elif o[0] != "delete":
+                    self.assertLessEqual(len(str(o[1])), 4096, data)
+        self.assertIn("Гамма Групп", texts(self.msg("acorpinfo", "1")))
+        self.assertIn("распущена", texts(self.msg("acorpdisband", "1 нарушение правил")))
+        self.assertIn("Формат", texts(self.msg("acorpdisband", "1")))
+        self.user = FakeUser(9)
+        self.db.tx_sync(players.ensure_user, 9, "x", "Икс")
+        self.assertIn("Недостаточно прав", texts(self.msg("acorpinfo", "1")))
+        self.assertIsNotNone(_m("bot.media")._find("corp"))
 
     def test_admin_only_for_admins(self):
         self.user = FakeUser(5)
