@@ -771,6 +771,51 @@ CREATE TRIGGER IF NOT EXISTS trg_corpweekly_ro_upd BEFORE UPDATE ON corp_weekly 
 CREATE TRIGGER IF NOT EXISTS trg_corpclaims_ro_del BEFORE DELETE ON corp_quest_claims BEGIN SELECT RAISE(ABORT,'append_only'); END;
 """
 
+V15_PREMIUM = """
+ALTER TABLE users ADD COLUMN credits INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS credit_log(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    delta INTEGER NOT NULL,
+    balance_after INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    actor TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_creditlog_user ON credit_log(user_id, id);
+CREATE TABLE IF NOT EXISTS vip_history(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    old_level INTEGER NOT NULL,
+    new_level INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    partner_id INTEGER,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_viphist_user ON vip_history(user_id, id);
+CREATE TABLE IF NOT EXISTS case_openings(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    case_id TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    roll INTEGER NOT NULL,
+    reward_kind TEXT NOT NULL,
+    reward_ref TEXT,
+    reward_amount INTEGER NOT NULL,
+    note TEXT,
+    created_at INTEGER NOT NULL,
+    UNIQUE(user_id, nonce)
+);
+CREATE INDEX IF NOT EXISTS idx_caseopen_user ON case_openings(user_id, case_id, created_at);
+CREATE TRIGGER IF NOT EXISTS trg_users_credits_nonneg BEFORE UPDATE OF credits ON users WHEN NEW.credits < 0 BEGIN SELECT RAISE(ABORT,'negative_value'); END;
+CREATE TRIGGER IF NOT EXISTS trg_creditlog_ro_upd BEFORE UPDATE ON credit_log BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_creditlog_ro_del BEFORE DELETE ON credit_log BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_viphist_ro_upd BEFORE UPDATE ON vip_history BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_viphist_ro_del BEFORE DELETE ON vip_history BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_caseopen_ro_upd BEFORE UPDATE ON case_openings BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_caseopen_ro_del BEFORE DELETE ON case_openings BEGIN SELECT RAISE(ABORT,'append_only'); END;
+"""
+
 MIGRATIONS = [
     (1, "baseline_v0_3", V1_BASELINE),
     (2, "ledger_indexes_guards", V2_LEDGER_GUARDS),
@@ -786,6 +831,7 @@ MIGRATIONS = [
     (12, "reputation", V12_REP),
     (13, "travel_contracts", V13_TRAVEL),
     (14, "corporations", V14_CORPS),
+    (15, "credits_vip_cases", V15_PREMIUM),
 ]
 LATEST = MIGRATIONS[-1][0]
 

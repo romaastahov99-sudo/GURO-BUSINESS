@@ -1,9 +1,10 @@
 """Региональные контракты: выполняются только в своём городе, поставкой предметов за награду. Повтор — раз в сутки."""
+import guro_game_credits as credits
 from guro_errors import GameError
 import guro_game_counters as counters
 import guro_game_inventory as inventory
 import guro_game_progression as progression
-from guro_game_data import CONTRACT_COOLDOWN, CONTRACT_SEEDS, CONTRACT_TIERS, CITIES
+from guro_game_data import CONTRACT_CREDITS, CONTRACT_COOLDOWN, CONTRACT_SEEDS, CONTRACT_TIERS, CITIES
 from guro_game_economy import add_money, now, require_user
 
 
@@ -43,7 +44,10 @@ def deliver(conn, uid: int, contract_id: int, t=None) -> dict:
     conn.execute("INSERT INTO contract_runs(contract_id,user_id,city,reward,created_at) VALUES(?,?,?,?,?)", (contract_id, uid, c["city"], c["reward"], t))
     counters.bump(conn, uid, "contracts_done")
     progression.add_xp(conn, uid, 25 * CONTRACT_TIERS.get(c["rarity"], 1))
-    return {"title": c["title"], "reward": c["reward"], "qty": c["qty"], "item": c["item_name"]}
+    bonus = CONTRACT_CREDITS.get(c["rarity"], 0)
+    if bonus:
+        credits.adjust(conn, uid, bonus, f"contract:{contract_id}")
+    return {"credits": bonus, "title": c["title"], "reward": c["reward"], "qty": c["qty"], "item": c["item_name"]}
 
 
 def create(conn, code: str, city: str, title: str, item_id: str, qty: int, reward: int, rarity: str) -> int:

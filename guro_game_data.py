@@ -81,10 +81,10 @@ ROLES = ("owner", "chief", "admin", "moderator")
 ROLE_TITLES = {"owner": "Владелец", "chief": "Главный администратор", "admin": "Администратор", "moderator": "Модератор"}
 PERMS = {
     "owner": {"*"},
-    "chief": {"corp.edit", "travel.edit", "rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
+    "chief": {"credits.edit", "corp.edit", "travel.edit", "rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
               "penalty.ban", "penalty.freeze", "catalog.edit", "settings.edit", "snapshot", "reset", "flags",
               "stats", "integrity", "backup", "adminlog", "errors"},
-    "admin": {"corp.edit", "travel.edit", "rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
+    "admin": {"credits.edit", "corp.edit", "travel.edit", "rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
               "penalty.freeze", "snapshot", "flags", "stats", "integrity", "adminlog", "errors"},
     "moderator": {"rep.edit", "player.view", "history.view", "penalty.warn", "penalty.ban", "penalty.freeze", "flags", "stats"},
 }
@@ -293,4 +293,59 @@ CORP_QUESTS = {
     "mine": ("Корпоративная добыча", "mined_total", 150, 300_000, 20_000),
     "trade": ("Корпоративная торговля", "deals_done", 3, 400_000, 25_000),
     "earn": ("Корпоративный доход", "income_collected", 5_000, 500_000, 30_000),
+}
+
+# --- Кредиты, сертификаты, VIP, кейсы (этап 12) ---
+BASE_BUSINESS_LIMIT = 10
+# предмет-сертификат: (название, редкость, кредитов при обмене, шанс выпадения в шахте на 1 заход, в стотысячных)
+CERTIFICATES = {
+    "cert_common": ("Обычный сертификат", "common", 10, 800),
+    "cert_silver": ("Серебряный сертификат", "uncommon", 30, 200),
+    "cert_gold": ("Золотой сертификат", "rare", 100, 50),
+    "cert_platinum": ("Платиновый сертификат", "epic", 350, 10),
+    "cert_secret": ("Секретный сертификат", "secret", 2000, 1),
+}
+CONTRACT_CREDITS = {"common": 0, "rare": 5, "epic": 15, "legendary": 40}
+# уровень: название, цена в кредитах (None — не продаётся), +мест предприятий, +% дохода, +% добычи, +% ежедневного бонуса, +% скорости производства
+VIP_LEVELS = {
+    1: ("Бронзовый", 300, 5, 5, 5, 10, 5),
+    2: ("Серебряный", 700, 10, 8, 10, 20, 8),
+    3: ("Золотой", 1500, 15, 12, 15, 35, 12),
+    4: ("Алмазный", 3000, 20, 16, 20, 50, 16),
+    5: ("Платиновый", 6000, 30, 20, 25, 75, 20),
+    6: ("Секретный", None, 50, 25, 35, 100, 25),
+}
+VIP_SECRET_VALUE = 10_000          # «ценность» секретного VIP для компенсации дубля
+VIP_TRANSFER_HOLD = 24 * 3600      # передать VIP можно не раньше чем через сутки после получения
+CASE_TOTAL = 100_000               # сумма шансов любой таблицы = 100 %
+# id: (название, валюта 'G'|'CR', цена, дневной лимит открытий, описание, таблица[(шанс, тип, ссылка, кол-во)])
+CASES = {
+    "bronze": ("Бронзовый кейс", "G", 50_000, 20, "Стартовые деньги и материалы.", [
+        (35000, "money", None, 10_000), (20000, "money", None, 40_000), (4000, "money", None, 100_000), (15000, "item", "res_gold", 50),
+        (15000, "item", "gasoline", 100), (9000, "item", "cert_common", 1), (1900, "item", "cert_silver", 1), (100, "vip", None, 1)]),
+    "silver": ("Серебряный кейс", "G", 250_000, 10, "Деньги, слитки и сертификаты.", [
+        (35000, "money", None, 50_000), (20000, "money", None, 200_000), (5000, "money", None, 500_000), (15000, "item", "bar_gold", 50),
+        (12000, "item", "jewelry_diamond", 20), (9000, "item", "cert_silver", 1), (3700, "item", "cert_gold", 1), (300, "vip", None, 2)]),
+    "gold": ("Золотой кейс", "G", 1_000_000, 5, "Крупные суммы и автомобиль.", [
+        (35000, "money", None, 200_000), (20000, "money", None, 800_000), (4000, "money", None, 2_500_000), (5000, "car", "bmw_3", 1),
+        (20000, "item", "bar_gold", 200), (12000, "item", "cert_gold", 1), (3500, "item", "cert_platinum", 1), (500, "vip", None, 3)]),
+    "platinum": ("Платиновый кейс", "G", 5_000_000, 3, "Спортивные машины и платина.", [
+        (34000, "money", None, 1_000_000), (20000, "money", None, 4_000_000), (3000, "money", None, 15_000_000), (2700, "money", None, 500_000),
+        (3000, "car", "bmw_m5", 1), (20000, "item", "jewelry_diamond", 500), (16000, "item", "cert_platinum", 1), (500, "item", "cert_secret", 1), (800, "vip", None, 4)]),
+    "diamond": ("Алмазный кейс", "G", 20_000_000, 2, "Суперкары и алмазные награды.", [
+        (40000, "money", None, 5_000_000), (20000, "money", None, 15_000_000), (2500, "money", None, 60_000_000), (2000, "money", None, 2_000_000),
+        (5000, "car", "porsche_911", 1), (800, "car", "lambo_huracan", 1), (25000, "item", "cert_platinum", 3), (4000, "item", "cert_secret", 1), (700, "vip", None, 5)]),
+    "secret": ("Секретный кейс", "CR", 1500, 10, "Кредиты, платина и шанс на секретный VIP.", [
+        (40000, "credits", None, 300), (20000, "credits", None, 800), (20000, "item", "cert_gold", 3), (12000, "item", "cert_platinum", 3),
+        (3000, "item", "cert_secret", 1), (2000, "car", "lambo_huracan", 1), (2500, "vip", None, 5), (500, "vip", None, 6)]),
+    "mythic": ("Мифический кейс", "CR", 5000, 5, "Гиперкары и самые редкие награды.", [
+        (35000, "credits", None, 1000), (15000, "credits", None, 3000), (24000, "item", "cert_platinum", 5), (10000, "item", "cert_secret", 1),
+        (8000, "money", None, 20_000_000), (1000, "car", "bugatti_chiron", 1), (1000, "car", "laferrari", 1), (1000, "vip", None, 6), (5000, "vip", None, 5)]),
+    "millionaire": ("Кейс миллионера", "G", 12_000_000, 2, "Шанс сорвать миллиард G.", [
+        (30000, "money", None, 1_000_000), (40000, "money", None, 5_000_000), (20000, "money", None, 10_000_000), (8000, "money", None, 25_000_000),
+        (1900, "money", None, 100_000_000), (100, "money", None, 1_000_000_000)]),
+    "credit": ("Кейс кредитов", "G", 300_000, 10, "Только кредиты.", [
+        (50000, "credits", None, 5), (30000, "credits", None, 10), (15000, "credits", None, 25), (4500, "credits", None, 60), (500, "credits", None, 200)]),
+    "vip": ("VIP-кейс", "CR", 800, 10, "Гарантированный VIP (или компенсация кредитами).", [
+        (60000, "vip", None, 1), (25000, "vip", None, 2), (11000, "vip", None, 3), (3000, "vip", None, 4), (900, "vip", None, 5), (100, "vip", None, 6)]),
 }

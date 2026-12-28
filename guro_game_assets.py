@@ -1,5 +1,6 @@
 """Активы: добывающие предприятия, заводы, доходные объекты. Экземпляры уникальны (ID + серийный номер), серии могут быть
 ограничены: счётчик minted только растёт, лимит обойти нельзя ни продажей, ни аукционом, ни повторным выпуском."""
+import guro_game_vip as vip
 from guro_errors import GameError
 import guro_game_counters as counters
 import guro_game_hall as hall
@@ -229,7 +230,7 @@ def start_job(conn, uid: int, asset_id: int, recipe_id: str, runs: int, t=None) 
     for item, qty in rec[1].items():
         inventory.take_item(conn, uid, item, qty * runs, f"production_input:{asset_id}")
     jid = conn.execute("INSERT INTO production_jobs(asset_id,user_id,recipe,runs,started_at,finish_at) VALUES(?,?,?,?,?,?)",
-                       (asset_id, uid, recipe_id, runs, t, t + job_seconds(rec[3], runs, a["level"]))).lastrowid
+                       (asset_id, uid, recipe_id, runs, t, t + job_seconds(rec[3], runs, a["level"]) * 100 // (100 + vip.perks(vip.level_of(conn, uid))["production"]))).lastrowid
     counters.bump(conn, uid, "production_runs", runs)
     return jid
 

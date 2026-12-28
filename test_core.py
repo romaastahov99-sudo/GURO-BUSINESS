@@ -22,6 +22,10 @@ from guro_errors import GameError
 from guro_fmt import clip, esc, gshort, money, short
 import guro_game_antifraud as antifraud
 import guro_game_corps as corps
+import guro_game_cases as cases
+import guro_game_credits as credits
+import guro_game_vip as vip
+from guro_game_data import CASES, CASE_TOTAL, CERTIFICATES, VIP_LEVELS
 import guro_game_cities as cities
 import guro_game_contracts as contracts
 import guro_game_travel as travel
@@ -2803,6 +2807,256 @@ class TestCorps(Base):
         ts = [threading.Thread(target=v) for _ in range(6)]
         [t.start() for t in ts]; [t.join() for t in ts]
         self.assertEqual((len(ok2), self.db.read_sync(corps.count, row["id"])), (1, 2))
+
+
+class Seq:
+    """«Кубик», выдающий заданные значения по очереди."""
+    def __init__(self, *values):
+        self.values = list(values)
+
+    def random(self):
+        return self.values.pop(0) if self.values else 0.999999
+
+    def randint(self, a, b):
+        return a
+
+
+class TestPremium(Base):
+    T0 = 40_000_000
+
+    def setUp(self):
+        super().setUp()
+        self.db.tx_sync(credits.seed_items)
+        self.db.tx_sync(cases.seed_items)
+        self.a, self.b = self.user(1, "A"), self.user(2, "B")
+
+    def money(self, u, v):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=? WHERE user_id=?", (v, u)))
+
+    def give_credits(self, u, v):
+        self.db.tx_sync(credits.adjust, u, v, "admin:test")
+
+    def have(self, u, item):
+        return self.db.read_sync(inventory.amount_of, u, item)
+
+    def test_case_tables_are_complete_and_cannot_be_pumped(self):
+        self.assertEqual(len(CASES), 10)
+        vals = {r["id"]: r["value"] for r in self.db.read_sync(lambda c: c.execute("SELECT id,value FROM items").fetchall())}
+        cars_ = {r["id"]: r for r in self.db.read_sync(lambda c: c.execute("SELECT * FROM car_models").fetchall())}
+        for cid, (name, cur, price, limit, desc, table) in CASES.items():
+            self.assertEqual(sum(r[0] for r in table), CASE_TOTAL, f"{cid}: шансы не 100%")
+            self.assertAlmostEqual(sum(p for p, *_ in cases.chances(cid)), 100.0)
+            self.assertGreater(limit, 0)
+            ev_g = ev_cr = 0
+            for w, kind, ref, amount in table:
+                self.assertGreater(w, 0)
+                p = w / CASE_TOTAL
+                if kind == "money":
+                    ev_g += p * amount
+                elif kind == "credits":
+                    ev_cr += p * amount
+                elif kind == "item":
+                    self.assertIn(ref, vals)
+                    ev_g += p * vals[ref] * amount
+                    if ref in CERTIFICATES:
+                        ev_cr += p * CERTIFICATES[ref][2] * amount
+                elif kind == "car":
+                    self.assertIsNone(cars_[ref]["limit_total"], f"{cid}: лимитированная машина в кейсе")
+                    ev_g += p * cars_[ref]["market_value"]
+                elif kind == "vip":
+                    self.assertIn(amount, VIP_LEVELS)
+                    ev_cr += p * vip.value(amount) // 2 if cur == "CR" else 0
+                else:
+                    self.fail(kind)
+            if cur == "G":
+                self.assertLess(ev_g, price * 0.95, f"{cid}: кейс печатает деньги ({ev_g:.0f} из {price})")
+            else:
+                self.assertLess(ev_cr, price * 0.9, f"{cid}: кейс печатает кредиты ({ev_cr:.0f} из {price})")
+
+    def test_certificates_exchange_and_not_npc_sellable(self):
+        self.db.tx_sync(inventory.add_item, 1, "cert_common", 5)
+        self.db.tx_sync(inventory.add_item, 1, "cert_gold", 1)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(inventory.sell_goods, 1)
+        self.assertEqual(self.db.tx_sync(credits.exchange, 1, "cert_common", 2), 20)
+        self.assertEqual(self.db.tx_sync(credits.exchange, 1, "cert_gold", 1), 100)
+        self.assertEqual((self.db.read_sync(credits.balance, 1), self.have(1, "cert_common")), (120, 3))
+        for bad in (("cert_common", 4), ("cert_common", 0), ("res_coal", 1)):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(credits.exchange, 1, *bad)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(credits.adjust, 1, -121, "x")
+        for sql in ("DELETE FROM credit_log", "UPDATE credit_log SET delta=1", "UPDATE users SET credits=-1"):
+            with self.assertRaises(sqlite3.DatabaseError):
+                self.db.tx_sync(lambda c, q=sql: c.execute(q))
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_rare_certificate_from_mine(self):
+        finds = []
+        self.db.tx_sync(lambda c: mining.mine(c, 1, Seq(0.0, 0.0), self.T0, None, finds))     # ресурс: уголь, находка: самый редкий
+        self.assertEqual(finds, ["Секретный сертификат"])
+        self.assertEqual(self.have(1, "cert_secret"), 1)
+        finds = []
+        self.db.tx_sync(lambda c: mining.mine(c, 1, Seq(0.0, 0.5), self.T0 + 100, None, finds))
+        self.assertEqual(finds, [])
+        self.assertEqual(sum(v[3] for v in CERTIFICATES.values()), 1061)                        # ~1 % на заход
+
+    def test_vip_buy_upgrade_and_rules(self):
+        with self.assertRaises(GameError):
+            self.db.tx_sync(vip.buy, 1, 1)                                    # нет кредитов
+        self.give_credits(1, 1000)
+        self.assertEqual(self.db.tx_sync(vip.buy, 1, 1), 300)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(vip.buy, 1, 1)                                    # повторно нельзя
+        self.assertEqual(self.db.tx_sync(vip.buy, 1, 2), 400)                  # доплата разницы
+        self.assertEqual((self.row(1)["vip"], self.db.read_sync(credits.balance, 1)), (2, 300))
+        for lv in (1, 6, 9):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(vip.buy, 1, lv)
+        self.assertEqual(self.db.tx_sync(vip.grant, 1, 1, "case"), 150)        # дубль → компенсация
+        self.assertEqual((self.row(1)["vip"], self.db.read_sync(credits.balance, 1)), (2, 450))
+        self.assertEqual(self.db.tx_sync(vip.grant, 1, 6, "case"), 0)
+        self.assertEqual(self.row(1)["vip"], 6)
+        self.assertEqual([h["new_level"] for h in self.db.read_sync(vip.history, 1)], [6, 2, 1])
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.db.tx_sync(lambda c: c.execute("DELETE FROM vip_history"))
+
+    def test_vip_transfer(self):
+        with self.assertRaises(GameError):
+            self.db.tx_sync(vip.transfer, 1, 2, self.T0)                       # нечего передавать
+        self.db.tx_sync(vip.grant, 1, 3, "case", self.T0)
+        for target in (1, 999):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(vip.transfer, 1, target, self.T0 + 90000)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(vip.transfer, 1, 2, self.T0 + 3600)                # меньше суток
+        self.assertEqual(self.db.tx_sync(vip.transfer, 1, 2, self.T0 + 90000), 3)
+        self.assertEqual((self.row(1)["vip"], self.row(2)["vip"]), (0, 3))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(vip.transfer, 1, 2, self.T0 + 200000)
+        self.db.tx_sync(vip.grant, 1, 2, "case", self.T0)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(vip.transfer, 1, 2, self.T0 + 90000)               # у получателя выше
+        self.assertEqual([h["kind"] for h in self.db.read_sync(vip.history, 2)], ["gift_in"])
+
+    def test_vip_perks_apply_and_business_limit(self):
+        self.money(1, 10_000_000)
+        for _ in range(10):
+            self.db.tx_sync(businesses.buy, 1, "Ларёк")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(businesses.buy, 1, "Ларёк")                        # базовый лимит 10
+        self.db.tx_sync(vip.grant, 1, 1, "case")
+        for _ in range(5):
+            self.db.tx_sync(businesses.buy, 1, "Ларёк")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(businesses.buy, 1, "Ларёк")                        # бронза: 15
+        t0 = self.db.read_sync(lambda c: c.execute("SELECT MAX(last_claim) FROM businesses").fetchone()[0])
+        self.assertEqual(self.db.tx_sync(businesses.collect, 1, t0 + 3600), 15 * 180 * 105 // 100)
+        level = self.row(1)["level"]
+        self.assertEqual(self.db.tx_sync(rewards.claim_daily, 1, "2027-01-01"), (500 + level * 50) * 110 // 100)
+
+    def test_vip_mine_and_production_bonus(self):
+        self.db.tx_sync(vip.grant, 1, 6, "case")
+        name, qty = self.db.tx_sync(mining.mine, 1, Seq(0.0, 0.1), self.T0)        # randint даёт 1; +35% → шанс +1
+        self.assertEqual(qty, 2)
+        self.money(1, 10_000_000)
+        f = self.db.tx_sync(lambda c: assets.mint(c, "workshop", 1, "т", 0, self.T0))
+        self.db.tx_sync(inventory.add_item, 1, "res_coal", 100)
+        jid = self.db.tx_sync(assets.start_job, 1, f, "fuel", 1, self.T0)
+        dur = self.db.read_sync(lambda c: c.execute("SELECT finish_at-started_at FROM production_jobs WHERE id=?", (jid,)).fetchone()[0])
+        self.assertEqual(dur, 600 * 100 // 125)
+
+    def test_buy_and_open_case_once(self):
+        self.money(1, 1_000_000)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cases.open_case, 1, "bronze", "n0", self.T0)           # кейса нет
+        self.db.tx_sync(cases.buy, 1, "bronze")
+        self.db.tx_sync(cases.buy, 1, "bronze")
+        self.assertEqual((self.row(1)["balance"], self.have(1, "case_bronze")), (900_000, 2))
+        res = self.db.tx_sync(cases.open_case, 1, "bronze", "n1", self.T0, 0)      # первый ряд таблицы
+        self.assertEqual((res["kind"], res["amount"], res["chance"]), ("money", 10_000, 35.0))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cases.open_case, 1, "bronze", "n1", self.T0, 0)        # повтор той же кнопки
+        self.assertEqual((self.row(1)["balance"], self.have(1, "case_bronze")), (910_000, 1))
+        res = self.db.tx_sync(cases.open_case, 1, "bronze", "n2", self.T0, CASE_TOTAL - 1)   # последний ряд: VIP
+        self.assertEqual((res["kind"], self.row(1)["vip"]), ("vip", 1))
+        self.assertEqual(len(self.db.read_sync(cases.history, 1)), 2)
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.db.tx_sync(lambda c: c.execute("UPDATE case_openings SET roll=1"))
+        for bad in ("нет",):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(cases.buy, 1, bad)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cases.buy, 1, "secret")                                # нет кредитов
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_pick_boundaries_car_compensation_and_news(self):
+        table = CASES["bronze"][5]
+        self.assertEqual(cases._pick(table, 0), table[0])
+        self.assertEqual(cases._pick(table, 34999), table[0])
+        self.assertEqual(cases._pick(table, 35000), table[1])
+        self.assertEqual(cases._pick(table, CASE_TOTAL - 1), table[-1])
+        self.money(1, 100_000_000)
+        self.db.tx_sync(cases.buy, 1, "gold")
+        res = self.db.tx_sync(cases.open_case, 1, "gold", "g1", self.T0, 59000)     # машина
+        self.assertEqual(res["kind"], "car")
+        self.assertEqual(self.db.read_sync(cars.get, res["car_id"])["model_id"], "bmw_3")
+        self.give_credits(1, 20_000)
+        self.db.tx_sync(cases.buy, 1, "secret")
+        res = self.db.tx_sync(cases.open_case, 1, "secret", "s1", self.T0, CASE_TOTAL - 1)  # секретный VIP
+        self.assertEqual(self.row(1)["vip"], 6)
+        self.assertTrue(any("Редчайшая" in n["title"] for n in self.db.read_sync(news.latest, "record")[0]))
+        self.db.tx_sync(cases.buy, 1, "vip")
+        before = self.db.read_sync(credits.balance, 1)
+        res = self.db.tx_sync(cases.open_case, 1, "vip", "v1", self.T0, 0)           # бронза при секретном → компенсация
+        self.assertEqual((res["compensation"], self.db.read_sync(credits.balance, 1), self.row(1)["vip"]), (150, before + 150, 6))
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_daily_limit_and_race(self):
+        self.money(1, 10 ** 9)
+        for _ in range(7):
+            self.db.tx_sync(cases.buy, 1, "gold")
+        for i in range(5):
+            self.db.tx_sync(cases.open_case, 1, "gold", f"d{i}", self.T0, 0)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(cases.open_case, 1, "gold", "d5", self.T0 + 60, 0)
+        self.db.tx_sync(cases.open_case, 1, "gold", "d6", self.T0 + 90000, 0)
+        ok, barrier = [], threading.Barrier(8)
+
+        def w():
+            barrier.wait()
+            try:
+                self.db.tx_sync(cases.open_case, 1, "gold", "same", self.T0 + 200000, 0)
+                ok.append(1)
+            except GameError:
+                pass
+        ts = [threading.Thread(target=w) for _ in range(8)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual((len(ok), self.have(1, "case_gold")), (1, 0))
+
+    def test_admin_credits_vip_and_sources(self):
+        self.assertEqual(self.db.tx_sync(adm.credit_edit, 99, 1, 500, "приз"), 500)
+        self.assertEqual(self.db.tx_sync(adm.credit_edit, 99, 1, -10_000), -500)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.credit_edit, 2, 1, 5)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.credit_edit, 99, 1, 0)
+        self.db.tx_sync(adm.set_vip, 99, 1, 4)
+        self.assertEqual(self.row(1)["vip"], 4)
+        rows, _ = self.db.tx_sync(adm.player_history, 99, 1, "money", "a", 0)
+        self.assertTrue(any(r["subject"] == "credits" for r in rows))
+        cid = self.db.read_sync(lambda c: c.execute("SELECT id FROM city_contracts WHERE code='msk_crown'").fetchone()[0])
+        self.db.tx_sync(inventory.add_item, 1, "jewelry_diamond", 50)
+        self.assertEqual(self.db.tx_sync(contracts.deliver, 1, cid)["credits"], 40)
+        self.assertEqual(self.db.read_sync(credits.balance, 1), 40)
+        eid = self.db.tx_sync(adm.event_create, 99, "Кредитная гонка", "mined_total", 24)
+        self.db.tx_sync(adm.event_reward, 99, eid, 1, 1, "credits", None, 75)
+        self.db.tx_sync(adm.event_start, 99, eid)
+        self.db.tx_sync(events.join, 1, eid)
+        self.db.tx_sync(counters.bump, 1, "mined_total", 5)
+        self.db.tx_sync(adm.event_end, 99, eid)
+        self.assertEqual(self.db.read_sync(credits.balance, 1), 115)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
 
 
 class TestFmt(unittest.TestCase):

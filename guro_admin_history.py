@@ -18,7 +18,9 @@ _SOURCES = {
     "flag": ("SELECT created_at ts,'flag' kind, rule subject, 0 delta, NULL after, detail reason, 'system' actor, "
              "COALESCE(op_id,'') op FROM flags WHERE user_id=? AND created_at>=?"),
 }
-_BY_FILTER = {"all": ("money", "items", "admin", "pen", "flag"), "money": ("money",), "items": ("items",),
+_SOURCES["credits"] = ("SELECT created_at ts,'money' kind, 'credits' subject, delta, balance_after after, reason, "
+                       "COALESCE(actor,'') actor, '' op FROM credit_log WHERE user_id=? AND created_at>=?")
+_BY_FILTER = {"all": ("credits", "money", "items", "admin", "pen", "flag"), "money": ("money", "credits"), "items": ("items",),
               "admin": ("admin", "pen"), "susp": ("flag",)}
 
 

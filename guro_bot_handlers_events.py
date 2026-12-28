@@ -67,7 +67,7 @@ def _event_text(ev, table, me, rewards) -> str:
     lines.append("<b>Награды</b>")
     for rw in rewards:
         places = f"{rw['place_from']}" if rw["place_from"] == rw["place_to"] else f"{rw['place_from']}–{rw['place_to']}"
-        what = {"money": f"{gshort(rw['amount'])}", "item": f"{rw['amount']} × {esc(rw['ref'])}", "car": f"🚗 {esc(rw['ref'])}"}[rw["kind"]]
+        what = {"credits": f"{rw['amount']} кредитов", "money": f"{gshort(rw['amount'])}", "item": f"{rw['amount']} × {esc(rw['ref'])}", "car": f"🚗 {esc(rw['ref'])}"}[rw["kind"]]
         lines.append(f"{places} место: {what}")
     lines += [SEP, "<b>Таблица</b>"]
     for i, r in enumerate(table, 1):
@@ -253,13 +253,13 @@ async def cmd_eventnew(m: Message, db):
 async def cmd_eventreward(m: Message, db):
     p = _args(m)
     if len(p) < 4 or _int(p[0]) is None or "-" not in p[1] and not p[1].isdigit():
-        await m.answer("Формат: /eventreward ID места(1-3 или 1) тип(money|item|car) значение [кол-во]\nПримеры: /eventreward 1 1 car guro_royal_gt · /eventreward 1 2-5 item res_gold 10 · /eventreward 1 1-1 money 500000")
+        await m.answer("Формат: /eventreward ID места(1-3 или 1) тип(money|credits|item|car) значение [кол-во]\nПримеры: /eventreward 1 1 car guro_royal_gt · /eventreward 1 2-5 item res_gold 10 · /eventreward 1 1-1 money 500000")
         return
     lo, _, hi = p[1].partition("-")
     place_from, place_to = _int(lo), _int(hi or lo)
     kind = p[2].lower()
-    amount = _int(p[4]) if kind == "item" and len(p) > 4 else (_int(p[3]) if kind == "money" else 1)
-    ref = None if kind == "money" else p[3]
+    amount = _int(p[4]) if kind == "item" and len(p) > 4 else (_int(p[3]) if kind in ("money", "credits") else 1)
+    ref = None if kind in ("money", "credits") else p[3]
     if place_from is None or place_to is None or amount is None:
         await m.answer("Некорректные числа.")
         return

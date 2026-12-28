@@ -4,6 +4,7 @@ from aiogram.types import CallbackQuery, Message
 
 from guro_bot_common import fail, reply
 from guro_bot_keyboards import back_kb, main_kb
+import guro_game_vip as vip
 from guro_errors import GameError
 from guro_fmt import SEP, bar, clip, esc, fmt_date, gshort, short
 import guro_game_players as players
@@ -37,8 +38,8 @@ def render_profile(p) -> str:
         f"💎 Состояние: <b>{gshort(p['net_worth'])}</b>  ·  🏆 №{p['rank_money']}",
         SEP,
         f"⛏ Добыто: <b>{short(st.get('mined_total', 0))}</b> · 💵 Собрано: <b>{gshort(st.get('income_collected', 0))}</b>",
-        f"🏙 {esc(u['city'])} · 👑 VIP: {'да' if u['vip'] else 'нет'} · с {fmt_date(u['created_at'])}",
-        f"🆔 <code>{u['user_id']}</code>",
+        f"🏙 {esc(u['city'])} · 👑 VIP: {vip.name(u['vip'])} · с {fmt_date(u['created_at'])}",
+        f"🆔 <code>{u['user_id']}</code> · 💎 кредитов: {u['credits']}",
     ]
     return "\n".join(lines)
 
@@ -51,7 +52,7 @@ def render_public(p) -> str:
         SEP,
         f"💎 Состояние: <b>{gshort(p['net_worth'])}</b>  ·  🏆 №{p['rank_money']}",
         f"🏪 Бизнесов: <b>{sum(g['count'] for g in p['owned'])}</b> · ⛏ Добыто: <b>{short(st.get('mined_total', 0))}</b>",
-        f"🏙 {esc(u['city'])} · 👑 VIP: {'да' if u['vip'] else 'нет'}",
+        f"🏙 {esc(u['city'])} · 👑 VIP: {vip.name(u['vip'])}",
         f"📅 В игре с {fmt_date(u['created_at'])}",
     ])
 

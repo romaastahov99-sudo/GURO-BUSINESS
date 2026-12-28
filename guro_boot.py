@@ -11,6 +11,8 @@ import guro_game_assets as assets
 import guro_game_cars as cars
 import guro_game_catalog as catalog
 import guro_game_contracts as contracts
+import guro_game_credits as credits
+import guro_game_cases as cases
 
 log = logging.getLogger("guro.boot")
 
@@ -36,6 +38,8 @@ def prepare(settings) -> tuple:
     db.tx_sync(cars.seed)
     db.tx_sync(assets.seed)
     db.tx_sync(contracts.seed)
+    db.tx_sync(credits.seed_items)
+    db.tx_sync(cases.seed_items)
     players = db.read_sync(lambda c: c.execute("SELECT COUNT(*) FROM users").fetchone()[0])
     marker = db.meta_get("first_boot_at")
     fresh = marker is None and not existed

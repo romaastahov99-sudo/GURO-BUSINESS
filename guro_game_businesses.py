@@ -1,9 +1,10 @@
 import logging
 
+import guro_game_vip as vip
 from guro_errors import GameError
 import guro_game_counters as counters
 import guro_game_progression as progression
-from guro_game_data import BUSINESSES, INCOME_CYCLE, INCOME_MAX_CYCLES, XP_BUY_MIN, XP_COLLECT
+from guro_game_data import BASE_BUSINESS_LIMIT, BUSINESSES, INCOME_CYCLE, INCOME_MAX_CYCLES, XP_BUY_MIN, XP_COLLECT
 from guro_game_economy import add_money, now, require_user, spend_money
 
 log = logging.getLogger(__name__)
@@ -41,6 +42,9 @@ def buy(conn, uid: int, name: str, events=None) -> int:
     if spec is None:
         raise GameError("Такого предприятия нет.")
     require_user(conn, uid)
+    limit = BASE_BUSINESS_LIMIT + vip.perks(vip.level_of(conn, uid))["slots"]
+    if conn.execute("SELECT COUNT(*) FROM businesses WHERE user_id=?", (uid,)).fetchone()[0] >= limit:
+        raise GameError(f"Достигнут лимит предприятий: {limit}. Увеличить можно с VIP (/vipshop).")
     spend_money(conn, uid, spec["price"], f"buy_business:{name}")
     cur = conn.execute(
         "INSERT INTO businesses(user_id,name,level,last_claim) VALUES(?,?,1,?)", (uid, name, now())
@@ -70,6 +74,7 @@ def collect(conn, uid: int, t=None, events=None) -> int:
         if cur.rowcount == 1:
             total += spec["income"] * row["level"] * cycles
     if total > 0:
+        total = total * (100 + vip.perks(vip.level_of(conn, uid))["income"]) // 100
         add_money(conn, uid, total, "business_income")
         counters.bump(conn, uid, "income_collected", total)
         progression.add_xp(conn, uid, XP_COLLECT, events)

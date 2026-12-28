@@ -2,6 +2,7 @@
 Награды выдаются ровно один раз при переходе события active -> finished."""
 import json
 
+import guro_game_credits as credits
 from guro_errors import GameError
 import guro_game_cars as cars
 import guro_game_counters as counters
@@ -34,8 +35,8 @@ def add_reward(conn, event_id: int, place_from: int, place_to: int, kind: str, r
         raise GameError("Событие не найдено.")
     if ev["status"] not in ("draft", "active"):
         raise GameError("Награды можно менять только до завершения события.")
-    if kind not in ("money", "item", "car"):
-        raise GameError("Тип награды: money, item, car.")
+    if kind not in ("money", "item", "car", "credits"):
+        raise GameError("Тип награды: money, item, car, credits.")
     if place_from < 1 or place_to < place_from or place_to > 100 or amount <= 0:
         raise GameError("Места 1–100, количество положительное.")
     if kind == "item" and conn.execute("SELECT 1 FROM items WHERE id=?", (ref,)).fetchone() is None:
@@ -44,7 +45,7 @@ def add_reward(conn, event_id: int, place_from: int, place_to: int, kind: str, r
         if cars.model(conn, ref) is None:
             raise GameError("Модель автомобиля не найдена.")
         amount = 1
-    if kind == "money":
+    if kind in ("money", "credits"):
         ref = None
     return conn.execute("INSERT INTO event_rewards(event_id,place_from,place_to,kind,ref,amount) VALUES(?,?,?,?,?,?)",
                         (event_id, place_from, place_to, kind, ref, amount)).lastrowid
@@ -158,11 +159,14 @@ def finish(conn, event_id: int, t=None, notes=None, cancel=False):
 
 
 def _reward_text(rw, status) -> str:
-    what = {"money": f"{rw['amount']} G", "item": f"{rw['amount']} × {rw['ref']}", "car": f"автомобиль {rw['ref']}"}[rw["kind"]]
+    what = {"credits": f"{rw['amount']} кредитов", "money": f"{rw['amount']} G", "item": f"{rw['amount']} × {rw['ref']}", "car": f"автомобиль {rw['ref']}"}[rw["kind"]]
     return what + ("" if status == "ok" else " (не выдано: серия исчерпана)")
 
 
 def _give(conn, rw, uid: int, event_id: int):
+    if rw["kind"] == "credits":
+        credits.adjust(conn, uid, rw["amount"], f"event_reward:{event_id}")
+        return "ok", None
     if rw["kind"] == "money":
         add_money(conn, uid, rw["amount"], f"event_reward:{event_id}")
         return "ok", None

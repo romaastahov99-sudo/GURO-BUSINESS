@@ -78,6 +78,8 @@ def integrity_check(conn):
         issues.append(f"Поездка {r['id']} идёт, но автомобиль не в статусе поездки")
     for r in conn.execute("SELECT c.id, c.treasury, COALESCE((SELECT SUM(amount) FROM corp_log l WHERE l.corp_id=c.id),0) AS s FROM corporations c WHERE c.status='active' AND c.treasury<>s"):
         issues.append(f"Корпорация {r['id']}: казна {r['treasury']}, а по журналу {r['s']}")
+    for r in conn.execute("SELECT u.user_id, u.credits, COALESCE((SELECT SUM(delta) FROM credit_log l WHERE l.user_id=u.user_id),0) AS s FROM users u WHERE u.credits<>s"):
+        issues.append(f"Игрок {r['user_id']}: кредитов {r['credits']}, по журналу {r['s']}")
     for r in conn.execute("SELECT d.id FROM deposits d LEFT JOIN users u ON u.user_id=d.user_id WHERE u.user_id IS NULL"):
         issues.append(f"Вклад {r['id']} без владельца")
     return issues

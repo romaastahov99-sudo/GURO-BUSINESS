@@ -1,6 +1,8 @@
 """Все административные операции. Каждая: проверка прав → действие → запись в admin_log (append-only)."""
 import json
 
+import guro_game_credits as credits
+import guro_game_vip as vip_svc
 from guro_errors import GameError
 from guro_fmt import money
 import guro_game_antifraud as antifraud
@@ -155,8 +157,9 @@ def take_item(conn, admin_id, target, token, qty, reason="—"):
 def set_vip(conn, admin_id, target, value: int, reason="—"):
     role = perms.require(conn, admin_id, "vip.edit")
     user = require_user(conn, target)
-    conn.execute("UPDATE users SET vip=? WHERE user_id=?", (1 if value else 0, target))
-    log(conn, admin_id, role, "set_vip", target, "vip", user["vip"], 1 if value else 0, reason)
+    value = max(0, min(6, int(value)))
+    vip_svc._set(conn, target, value, "admin")
+    log(conn, admin_id, role, "set_vip", target, "vip", user["vip"], value, reason)
 
 
 def set_level(conn, admin_id, target, level: int, reason="—"):
@@ -542,6 +545,19 @@ def corp_disband_admin(conn, admin_id, corp_id, reason):
     paid = corps.disband(conn, admin_id, corp_id=corp_id, forced=True)
     log(conn, admin_id, role, "corp_disband", None, f"corp:{corp_id}", "active", "disbanded", reason)
     return paid
+
+
+# ---------- кредиты ----------
+def credit_edit(conn, admin_id, target, amount, reason="—"):
+    role = perms.require(conn, admin_id, "credits.edit")
+    if amount == 0 or abs(amount) > 1_000_000_000:
+        raise GameError("Некорректное количество кредитов.")
+    old = credits.balance(conn, target)
+    delta = max(amount, -old)
+    if delta:
+        credits.adjust(conn, target, delta, f"admin:{admin_id}", f"admin:{admin_id}")
+    log(conn, admin_id, role, "credit_edit", target, "credits", old, old + delta, reason)
+    return delta
 
 
 # ---------- роли ----------
