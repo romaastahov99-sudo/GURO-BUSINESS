@@ -816,6 +816,43 @@ CREATE TRIGGER IF NOT EXISTS trg_caseopen_ro_upd BEFORE UPDATE ON case_openings 
 CREATE TRIGGER IF NOT EXISTS trg_caseopen_ro_del BEFORE DELETE ON case_openings BEGIN SELECT RAISE(ABORT,'append_only'); END;
 """
 
+V16_SEASONS = """
+CREATE TABLE IF NOT EXISTS achievements_got(
+    user_id INTEGER NOT NULL,
+    ach_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(user_id, ach_id)
+);
+CREATE TABLE IF NOT EXISTS task_claims(
+    user_id INTEGER NOT NULL,
+    task TEXT NOT NULL,
+    period INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(user_id, task, period)
+);
+CREATE TABLE IF NOT EXISTS seasons(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    starts_at INTEGER NOT NULL,
+    ends_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    finished_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_season_active ON seasons(status) WHERE status = 'active';
+CREATE TABLE IF NOT EXISTS season_results(
+    season_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    place INTEGER NOT NULL,
+    score INTEGER NOT NULL,
+    reward_money INTEGER NOT NULL DEFAULT 0,
+    reward_credits INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(season_id, user_id)
+);
+CREATE TRIGGER IF NOT EXISTS trg_seasonres_ro_upd BEFORE UPDATE ON season_results BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_seasonres_ro_del BEFORE DELETE ON season_results BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_ach_ro_del BEFORE DELETE ON achievements_got BEGIN SELECT RAISE(ABORT,'append_only'); END;
+"""
+
 MIGRATIONS = [
     (1, "baseline_v0_3", V1_BASELINE),
     (2, "ledger_indexes_guards", V2_LEDGER_GUARDS),
@@ -832,6 +869,7 @@ MIGRATIONS = [
     (13, "travel_contracts", V13_TRAVEL),
     (14, "corporations", V14_CORPS),
     (15, "credits_vip_cases", V15_PREMIUM),
+    (16, "achievements_seasons", V16_SEASONS),
 ]
 LATEST = MIGRATIONS[-1][0]
 

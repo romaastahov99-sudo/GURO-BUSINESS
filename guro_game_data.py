@@ -81,10 +81,10 @@ ROLES = ("owner", "chief", "admin", "moderator")
 ROLE_TITLES = {"owner": "Владелец", "chief": "Главный администратор", "admin": "Администратор", "moderator": "Модератор"}
 PERMS = {
     "owner": {"*"},
-    "chief": {"credits.edit", "corp.edit", "travel.edit", "rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
+    "chief": {"season.edit", "credits.edit", "corp.edit", "travel.edit", "rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "level.edit", "penalty.warn",
               "penalty.ban", "penalty.freeze", "catalog.edit", "settings.edit", "snapshot", "reset", "flags",
               "stats", "integrity", "backup", "adminlog", "errors"},
-    "admin": {"credits.edit", "corp.edit", "travel.edit", "rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
+    "admin": {"season.edit", "credits.edit", "corp.edit", "travel.edit", "rep.edit", "market.edit", "asset.edit", "event.edit", "news.edit", "car.edit", "auction.edit", "player.view", "history.view", "money.edit", "item.edit", "vip.edit", "penalty.warn", "penalty.ban",
               "penalty.freeze", "snapshot", "flags", "stats", "integrity", "adminlog", "errors"},
     "moderator": {"rep.edit", "player.view", "history.view", "penalty.warn", "penalty.ban", "penalty.freeze", "flags", "stats"},
 }
@@ -349,3 +349,42 @@ CASES = {
     "vip": ("VIP-кейс", "CR", 800, 10, "Гарантированный VIP (или компенсация кредитами).", [
         (60000, "vip", None, 1), (25000, "vip", None, 2), (11000, "vip", None, 3), (3000, "vip", None, 4), (900, "vip", None, 5), (100, "vip", None, 6)]),
 }
+
+# --- Достижения, задания, сезоны (этап 13) ---
+# метрика: (категория, значок, шаблон названия, описание с {n}, [пороги])
+ACHIEVEMENT_SPECS = {
+    "mined_total": ("Добыча", "⛏", "Шахтёр", "Добыть {n} ресурсов", [100, 1_000, 10_000, 100_000, 1_000_000]),
+    "net_worth": ("Богатство", "💰", "Капитал", "Накопить {n} G на руках и в банке", [10_000, 100_000, 1_000_000, 100_000_000, 1_000_000_000]),
+    "level": ("Развитие", "⭐", "Опыт", "Достичь {n} уровня", [3, 8, 12, 20, 30]),
+    "businesses": ("Бизнес", "🏪", "Предприниматель", "Владеть {n} предприятиями", [1, 5, 10, 15]),
+    "assets": ("Бизнес", "🏭", "Промышленник", "Владеть {n} активами", [1, 3, 10, 25]),
+    "production_runs": ("Производство", "⚙️", "Производитель", "Сделать {n} запусков производства", [1, 25, 100, 1_000]),
+    "deals_done": ("Торговля", "🤝", "Торговец", "Завершить {n} сделок", [1, 10, 50, 200]),
+    "auctions_sold": ("Аукцион", "🔨", "Аукционист", "Продать {n} лотов", [1, 10, 50]),
+    "cars": ("Коллекции", "🚗", "Автоколлекционер", "Владеть {n} автомобилями", [1, 3, 10, 20]),
+    "contracts_done": ("Контракты", "📜", "Подрядчик", "Выполнить {n} контрактов", [1, 10, 50, 200]),
+    "trips_done": ("Путешествия", "🧭", "Путешественник", "Совершить {n} поездок", [1, 10, 50]),
+    "events_joined": ("События", "🎉", "Участник", "Участвовать в {n} событиях", [1, 5, 25]),
+    "event_wins": ("События", "🏆", "Чемпион", "Победить в {n} событиях", [1, 3, 10]),
+    "cases_opened": ("Кейсы", "🎁", "Искатель удачи", "Открыть {n} кейсов", [1, 25, 100]),
+    "corp": ("Корпорации", "👥", "Командный игрок", "Состоять в корпорации", [1]),
+}
+# по номеру ступени: (редкость, награда G, кредиты)
+ACHIEVEMENT_TIERS = [("Обычное", 2_000, 0), ("Необычное", 10_000, 5), ("Редкое", 100_000, 15), ("Эпическое", 1_000_000, 50), ("Легендарное", 5_000_000, 150)]
+# задание: (название, ключ счётчика, цель, награда G, кредиты)
+DAILY_TASKS = {
+    "d_mine": ("Спуститься в шахту 5 раз", "mine_actions", 5, 3_000, 0),
+    "d_sell": ("Продать руды на 2 000 G", "ore_sold_value", 2_000, 4_000, 0),
+    "d_income": ("Собрать 500 G дохода предприятий", "income_collected", 500, 3_000, 1),
+}
+WEEKLY_TASKS = {
+    "w_mine": ("Спуститься в шахту 100 раз", "mine_actions", 100, 50_000, 5),
+    "w_deals": ("Завершить 5 сделок с игроками", "deals_done", 5, 60_000, 5),
+    "w_contracts": ("Выполнить 5 контрактов городов", "contracts_done", 5, 80_000, 10),
+}
+# очки сезона за единицу реального действия
+SEASON_WEIGHTS = {"mine_actions": 2, "deals_done": 50, "contracts_done": 40, "events_joined": 100, "production_runs": 10, "trips_done": 20, "daily_claimed": 30}
+# место: (G, кредиты)
+SEASON_REWARDS = {1: (5_000_000, 500), 2: (3_000_000, 300), 3: (2_000_000, 200), 4: (500_000, 50), 5: (500_000, 50),
+                  6: (500_000, 50), 7: (500_000, 50), 8: (500_000, 50), 9: (500_000, 50), 10: (500_000, 50)}
+SEASON_MAX_DAYS = 120

@@ -22,6 +22,8 @@ from guro_errors import GameError
 from guro_fmt import clip, esc, gshort, money, short
 import guro_game_antifraud as antifraud
 import guro_game_corps as corps
+import guro_game_achievements as achievements
+import guro_game_seasons as seasons
 import guro_game_cases as cases
 import guro_game_credits as credits
 import guro_game_vip as vip
@@ -3057,6 +3059,115 @@ class TestPremium(Base):
         self.db.tx_sync(adm.event_end, 99, eid)
         self.assertEqual(self.db.read_sync(credits.balance, 1), 115)
         self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+
+class TestProgressAndSeasons(Base):
+    def setUp(self):
+        super().setUp()
+        self.db.tx_sync(credits.seed_items)
+        for i in (1, 2, 3, 4):
+            self.user(i, f"П{i}")
+        self.t = int(time.time())
+        self.day = self.t // 86400
+
+    def bump(self, uid, key, n):
+        self.db.tx_sync(counters.bump, uid, key, n)
+
+    def bal(self, u):
+        return self.row(u)["balance"]
+
+    def test_catalog_has_many_unique_achievements(self):
+        items = achievements.catalog_list()
+        self.assertGreaterEqual(len(items), 50)
+        self.assertEqual(len({a[0] for a in items}), len(items))
+        self.assertGreaterEqual(len({a[1] for a in items}), 10)
+
+    def test_achievement_awarded_once_from_real_data(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=0, bank=0 WHERE user_id=1"))
+        self.assertEqual(self.db.tx_sync(achievements.check, 1), [])
+        self.bump(1, "mined_total", 150)
+        got = self.db.tx_sync(achievements.check, 1)
+        self.assertEqual([a[0] for a in got], ["mined_total:100"])
+        self.assertEqual(self.bal(1), 2000)
+        self.assertEqual(self.db.tx_sync(achievements.check, 1), [])          # второй раз не выдаётся
+        self.bump(1, "mined_total", 1000)
+        self.assertEqual([a[0] for a in self.db.tx_sync(achievements.check, 1)], ["mined_total:1000"])
+        self.assertEqual((self.bal(1), self.db.read_sync(credits.balance, 1)), (12_000, 5))
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.db.tx_sync(lambda c: c.execute("DELETE FROM achievements_got"))
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_daily_and_weekly_tasks(self):
+        with self.assertRaises(GameError):
+            self.db.tx_sync(achievements.claim_task, 1, "d_mine", self.t)
+        self.bump(1, "mine_actions", 5)
+        item = {x["id"]: x for x in self.db.read_sync(achievements.tasks, 1, self.t)}["d_mine"]
+        self.assertTrue(item["ready"])
+        before = self.bal(1)
+        self.db.tx_sync(achievements.claim_task, 1, "d_mine", self.t)
+        self.assertEqual(self.bal(1), before + 3000)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(achievements.claim_task, 1, "d_mine", self.t)      # раз в день
+        with self.assertRaises(GameError):
+            self.db.tx_sync(achievements.claim_task, 1, "d_mine", self.t + 86400)   # новый день: прогресс с нуля
+        with self.assertRaises(GameError):
+            self.db.tx_sync(achievements.claim_task, 1, "нет", self.t)
+        self.bump(1, "deals_done", 5)
+        self.assertEqual(self.db.tx_sync(achievements.claim_task, 1, "w_deals", self.t)["credits"], 5)
+
+    def test_task_race(self):
+        self.bump(1, "mine_actions", 5)
+        ok, barrier = [], threading.Barrier(8)
+
+        def w():
+            barrier.wait()
+            try:
+                self.db.tx_sync(achievements.claim_task, 1, "d_mine", self.t)
+                ok.append(1)
+            except GameError:
+                pass
+        ts = [threading.Thread(target=w) for _ in range(8)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(len(ok), 1)
+
+    def test_season_rules_scores_and_rewards(self):
+        for args in (("", 5), ("x", 0), ("x", 999)):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(seasons.start, *args)
+        sid = self.db.tx_sync(seasons.start, "Осень", 7, self.t)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(seasons.start, "Второй", 7, self.t)
+        self.bump(1, "deals_done", 3)          # 150
+        self.bump(2, "mine_actions", 10)       # 20
+        self.bump(3, "events_joined", 2)       # 200
+        self.db.tx_sync(lambda c: c.execute("INSERT INTO stat_daily(user_id,day,key,value) VALUES(4,?,'deals_done',999)", (self.day - 30,)))  # до сезона
+        self.assertEqual([(r["user_id"], r["score"]) for r in self.db.read_sync(seasons.standings, sid)], [(3, 200), (1, 150), (2, 20)])
+        self.assertEqual(self.db.read_sync(seasons.my_score, sid, 1), (2, 150))
+        before = {u: self.bal(u) for u in (1, 2, 3, 4)}
+        self.assertEqual(self.db.tx_sync(seasons.settle_due, self.t + 3600), [])      # ещё идёт
+        notes = self.db.tx_sync(seasons.settle_due, self.t + 8 * 86400)
+        self.assertEqual(len(notes), 3)
+        self.assertEqual([self.bal(u) - before[u] for u in (3, 1, 2, 4)], [5_000_000, 3_000_000, 2_000_000, 0])
+        self.assertEqual(self.db.read_sync(credits.balance, 3), 500)
+        self.assertEqual(self.db.read_sync(inventory.amount_of, 3, f"trophy_s{sid}_1"), 1)
+        self.assertEqual(self.db.read_sync(hall.records, "event_winner")[0]["user_id"], 3)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(seasons.finish, sid)                                     # один раз
+        self.assertEqual(self.db.tx_sync(seasons.settle_due, self.t + 9 * 86400), [])
+        self.bump(2, "deals_done", 100)                                             # после завершения не меняет итоги
+        self.assertEqual(self.db.read_sync(seasons.standings, sid)[0]["user_id"], 3)
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.db.tx_sync(lambda c: c.execute("UPDATE season_results SET score=1"))
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_admin_season_permissions(self):
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.season_start, 2, "x", 5)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.season_finish, 99)
+        self.db.tx_sync(adm.season_start, 99, "Зима", 5)
+        self.assertEqual(self.db.tx_sync(adm.season_finish, 99), 0)
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT action FROM admin_log ORDER BY id DESC LIMIT 1").fetchone()[0]), "season_end")
 
 
 class TestFmt(unittest.TestCase):

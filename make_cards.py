@@ -45,6 +45,25 @@ def gem(d, c):
     d.polygon([(760, 260), (920, 260), (760, 420)], fill=tuple(v * 2 // 3 for v in c))
 
 
+def cup(d, c):
+    d.pieslice((660, 40, 860, 300), 0, 180, fill=c)
+    d.rectangle((660, 120, 860, 172), fill=c)
+    d.arc((610, 130, 700, 250), 90, 270, fill=c, width=16)
+    d.arc((820, 130, 910, 250), 270, 90, fill=c, width=16)
+    d.rectangle((745, 295, 775, 370), fill=tuple(v * 2 // 3 for v in c))
+    d.rounded_rectangle((680, 365, 840, 415), radius=10, fill=tuple(v * 2 // 3 for v in c))
+
+
+def checklist(d, c):
+    d.rounded_rectangle((640, 110, 890, 430), radius=22, fill=(236, 240, 248))
+    d.rounded_rectangle((715, 88, 815, 132), radius=12, fill=c)
+    for i in range(4):
+        y = 170 + i * 62
+        d.rounded_rectangle((668, y, 710, y + 42), radius=8, fill=c)
+        d.line([(676, y + 22), (688, y + 32), (703, y + 10)], fill=(10, 12, 28), width=6)
+        d.rectangle((728, y + 14, 860, y + 28), fill=(150, 160, 180))
+
+
 def make(key, title, sub, color, icon):
     img = base(color)
     d = ImageDraw.Draw(img)
@@ -67,3 +86,6 @@ if __name__ == "__main__":
     make("cases", "КЕЙСЫ", "Шансы видны до открытия", (251, 146, 60), chest)
     make("vip", "VIP-СТАТУСЫ", "Шесть уровней привилегий", (250, 204, 21), crown)
     make("credits", "КРЕДИТЫ", "Сертификаты и привилегии", (96, 200, 255), gem)
+    make("ach", "ДОСТИЖЕНИЯ", "Награды за реальные дела", (245, 183, 59), cup)
+    make("tasks", "ЗАДАНИЯ", "Каждый день и каждую неделю", (52, 211, 153), checklist)
+    make("season", "СЕЗОН", "Соревнование за кубки", (251, 146, 60), crown)

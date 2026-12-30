@@ -11,15 +11,17 @@ router = Router()
 
 HELP = (
     "❓ <b>Помощь GURO BUSINESS</b>\n"
-    "Нажми «Меню» рядом с полем ввода — там все команды.\n\n"
-    "/me — профиль · /profile ID — профиль игрока\n"
-    "/mine — шахта · /sell — продать руду · /inventory — инвентарь\n"
-    "/business — бизнес · /city — города · /bank — банк (вклады, кредит, история)\n"
-    "/daily — бонус · /top — рейтинги · /world — статистика мира\n"
-    "/auction — аукцион · /bid · /lot · /aucnew\n/cars — автомобили · /assets — активы и производство · /energy — GURO ENERGY · /market — энергорынок · /sellgoods\n/rep — репутация · /deals — оценить сделки · /path — «Путь к уважению»\n/corp — корпорация · /travel — поездки · /contracts — контракты\n/credits — кредиты · /vipshop — VIP · /cases — кейсы\n/events — события · /news — новости · /hall — зал славы\n/pay — перевод денег · /send — передача предмета · /transfers\n\n"
-    "⛏ Шахта: добыча раз в {cooldown} секунд.\n"
-    "🏪 Бизнес: доход копится каждый час, максимум 24 часа за один сбор.\n"
-    "⭐ Опыт дают добыча, покупки, сбор дохода, продажа и бонус. За новый уровень — награда."
+    "Все команды — в кнопке «Меню» рядом с полем ввода.\n\n"
+    "👤 /me · /profile ID · /rep · /ach · /tasks · /season\n"
+    "⛏ /mine · /sell · /inventory · /business · /assets · /sellgoods\n"
+    "💰 /bank · /daily · /pay · /send · /transfers\n"
+    "🔨 /auction · /aucnew · /bid · /lot · /market · /deals\n"
+    "🚗 /cars · /travel · /city · /contracts · /energy\n"
+    "💎 /credits · /vipshop · /cases · /corp\n"
+    "📰 /events · /news · /hall · /top · /world · /path\n\n"
+    "⛏ Шахта: раз в {cooldown} секунд.\n"
+    "🏪 Бизнес: доход копится каждый час, максимум 24 часа.\n"
+    "⭐ Опыт дают добыча, покупки, доход, продажа и бонус."
 )
 
 

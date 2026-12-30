@@ -2,6 +2,7 @@
 import json
 
 import guro_game_credits as credits
+import guro_game_seasons as seasons
 import guro_game_vip as vip_svc
 from guro_errors import GameError
 from guro_fmt import money
@@ -558,6 +559,24 @@ def credit_edit(conn, admin_id, target, amount, reason="—"):
         credits.adjust(conn, target, delta, f"admin:{admin_id}", f"admin:{admin_id}")
     log(conn, admin_id, role, "credit_edit", target, "credits", old, old + delta, reason)
     return delta
+
+
+# ---------- сезоны ----------
+def season_start(conn, admin_id, name, days):
+    role = perms.require(conn, admin_id, "season.edit")
+    sid = seasons.start(conn, name, days)
+    log(conn, admin_id, role, "season_start", None, f"season:{sid}", None, f"{name} {days} дн.")
+    return sid
+
+
+def season_finish(conn, admin_id, notes=None):
+    role = perms.require(conn, admin_id, "season.edit")
+    s = seasons.current(conn)
+    if s is None:
+        raise GameError("Сезон не идёт.")
+    n = seasons.finish(conn, s["id"], notes=notes)
+    log(conn, admin_id, role, "season_end", None, f"season:{s['id']}", "active", "finished")
+    return n
 
 
 # ---------- роли ----------

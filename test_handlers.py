@@ -32,7 +32,7 @@ from aiogram import types as T  # noqa: E402
 Database = _m("db.connection").Database
 migrate = _m("db.migrations").migrate
 players = _m("game.players")
-HANDLER_NAMES = ["admin", "premium", "corps", "travel", "reputation", "energy", "assets", "events", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
+HANDLER_NAMES = ["admin", "progress", "premium", "corps", "travel", "reputation", "energy", "assets", "events", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
 ROUTERS = [_m("bot.handlers." + n).router for n in HANDLER_NAMES]
 BAD_NAME = "<b>Хакер</b> & Ко"
 
@@ -138,7 +138,7 @@ class TestHandlers(Base):
             markup = [o[2] for o in m.out if o[2]]
             for kb in markup:
                 for b in kb:
-                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:", "carbuyok:", "carsellok:", "carlbuyok:", "carlc:", "astbuyok:", "astuok:", "astsellok:", "astlbuyok:", "astlc:", "astj:", "astc:", "astjc:", "sellgoods", "mkbuyok:", "mkc:", "revs:", "pathc:", "trvok:", "ctrok:", "corpd:", "corpuok", "corpleaveok", "corpdisok", "corpbb:", "corpbc", "corpbs:", "corpiy:", "corpin:", "corpry:", "corprn:", "corpqc:", "certx:", "vipok:", "vipg:", "casebok:", "caseo:")):
+                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:", "carbuyok:", "carsellok:", "carlbuyok:", "carlc:", "astbuyok:", "astuok:", "astsellok:", "astlbuyok:", "astlc:", "astj:", "astc:", "astjc:", "sellgoods", "mkbuyok:", "mkc:", "revs:", "pathc:", "trvok:", "ctrok:", "corpd:", "corpuok", "corpleaveok", "corpdisok", "corpbb:", "corpbc", "corpbs:", "corpiy:", "corpin:", "corpry:", "corprn:", "corpqc:", "certx:", "vipok:", "vipg:", "casebok:", "caseo:", "taskc:")):
                         queue.append(b["callback_data"])
         self.assertGreater(len(seen), 15)
 
@@ -1158,6 +1158,41 @@ class TestHandlers(Base):
         self.user = FakeUser(9)
         self.db.tx_sync(players.ensure_user, 9, "x", "Икс")
         self.assertIn("Недостаточно прав", texts(self.msg("givecredit", "2 5")))
+
+    # ---------- достижения, задания, сезоны ----------
+    def test_progress_screens_and_season_commands(self):
+        self.db.tx_sync(_m("game.credits").seed_items)
+        self.db.tx_sync(_m("game.counters").bump, 1, "mined_total", 200)
+        self.db.tx_sync(_m("game.counters").bump, 1, "mine_actions", 5)
+        t = texts(self.msg("ach"))
+        self.assertIn("Достижения", t)
+        self.assertIn("Новые!", t)
+        self.assertNotIn("Новые!", texts(self.msg("ach")))
+        c, m = self.cb("achc:0")
+        self.assertIn("Шахтёр", texts(m))
+        self.assertIn("Задания", texts(self.msg("tasks")))
+        c, m = self.cb("taskc:d_mine")
+        self.assertIn("получено", texts(m))
+        c, m = self.cb("taskc:d_mine")
+        self.assertTrue(c.alerts[0][1])
+        self.assertIn("сезон не идёт", texts(self.msg("season")))
+        self.assertIn("Формат", texts(self.msg("seasonnew", "x")))
+        self.assertIn("запущен", texts(self.msg("seasonnew", "Зима|7")))
+        self.assertIn("Зима", texts(self.msg("season")))
+        self.assertIn("Сезон завершён", texts(self.msg("seasonend")))
+        self.assertIn("Итоги сезона", texts(self.cb("seasonr:1")[1]))
+        for data in ("ach", "achc:3", "tasks", "season"):
+            c, m = self.cb(data)
+            for o in m.out:
+                if o[0] in ("photo", "editmedia"):
+                    self.assertLessEqual(len(o[1]), 1024, data)
+                elif o[0] != "delete":
+                    self.assertLessEqual(len(str(o[1])), 4096, data)
+        for key in ("ach", "tasks", "season"):
+            self.assertIsNotNone(_m("bot.media")._find(key), key)
+        self.user = FakeUser(9)
+        self.db.tx_sync(players.ensure_user, 9, "x", "Икс")
+        self.assertIn("Недостаточно прав", texts(self.msg("seasonnew", "Взлом|7")))
 
     def test_admin_only_for_admins(self):
         self.user = FakeUser(5)
