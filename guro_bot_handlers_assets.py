@@ -18,7 +18,7 @@ from guro_game_data import ASSET_FEE_PCT, ASSET_MAX_LEVEL, ASSET_MAX_LISTINGS, P
 
 router = Router()
 ICON = {"common": "⚪", "uncommon": "🟢", "rare": "🔵", "epic": "🟣", "legendary": "🟡", "mythic": "🌸", "secret": "🔴"}
-CAT = {"extractor": "⛏ Добыча", "factory": "🏭 Завод", "income": "💼 Доход"}
+CAT = {"extractor": "⛏ Добыча", "factory": "🏭 Завод", "income": "💼 Доход", "estate": "🏠 Недвижимость", "grid": "🔌 Энергосеть"}
 STATUS = {"owned": "в работе", "listed": "на рынке", "auction": "на аукционе"}
 
 
@@ -80,7 +80,9 @@ def _type_text(t) -> str:
     lines = [f"{CAT.get(t['category'], t['category'])} <b>{esc(t['name'])}</b>", f"{ICON.get(t['rarity'], '')} {esc(catalog.RARITY_TITLES.get(t['rarity'], t['rarity']))}{_series(t['limit_total'], minted=t['minted'])}{left}"]
     if t["category"] == "extractor":
         lines.append(f"Добыча: {t['output_milli'] / 1000:g} × {esc(t['output_item'])} в час (ур.1) · копится до {t['capacity_hours']} ч")
-    elif t["category"] == "income":
+    elif t["category"] == "grid":
+        lines.append("Доход: комиссия с продаж энергии через сеть. Управление: /grid")
+    elif t["category"] in ("income", "estate"):
         lines.append(f"Доход: {gshort(t['income_per_hour'])} в час (ур.1) · копится до {t['capacity_hours']} ч")
     else:
         lines.append("Рецепты: " + ", ".join(RECIPES[r][4] for r in assets.recipes_for(t["id"])))
@@ -99,14 +101,14 @@ async def cb_shop(c: CallbackQuery, db):
     kb = InlineKeyboardBuilder()
     for t in rows:
         kb.button(text=f"{ICON.get(t['rarity'], '')} {t['name']} · {gshort(t['price'])}", callback_data=f"astt:{t['id']}")
-    for key, label in (("all", "Все"), ("extractor", "⛏"), ("factory", "🏭"), ("income", "💼")):
+    for key, label in (("all", "Все"), ("extractor", "⛏"), ("factory", "🏭"), ("income", "💼"), ("estate", "🏠")):
         kb.button(text=("•" if key == cat else "") + label, callback_data=f"astsh:{key}:0")
     if page > 0:
         kb.button(text="◀️", callback_data=f"astsh:{cat}:{page - 1}")
     if (page + 1) * PAGE_SIZE < total:
         kb.button(text="▶️", callback_data=f"astsh:{cat}:{page + 1}")
     kb.button(text="⬅️ Активы", callback_data="ast")
-    kb.adjust(*([1] * len(rows)), 4, 2, 1)
+    kb.adjust(*([1] * len(rows)), 5, 2, 1)
     await reply(c, f"🛒 <b>Магазин активов</b> · {total} в продаже\nРаспроданные серии ищи на рынке и аукционе.", kb.as_markup(), image="assets")
 
 
@@ -170,6 +172,9 @@ async def _card(event, db, asset_id, prefix=""):
                 rows.append((f"▶️ {rec[4]}: {ins}", f"astrc:{asset_id}:{rid}"))
             if any(j["finish_at"] <= t0 and j["status"] == "running" for j in jobs):
                 rows.append(("📥 Забрать готовое", f"astjc:{asset_id}"))
+    elif a["category"] == "grid":
+        lines.append("Энергосеть: доход — комиссия с продаж электричества в городе.")
+        rows.append(("🔌 Управление сетью", "grid"))
     else:
         p = await db.read(lambda conn, x: assets.pending(conn, assets.get(conn, x)), asset_id)
         if a["category"] == "extractor":
@@ -378,14 +383,14 @@ async def cb_market(c: CallbackQuery, db):
     kb = InlineKeyboardBuilder()
     for r in rows:
         kb.button(text=f"{ICON.get(r['rarity'], '')} {r['type_name']} #{r['asset_id']} · ур.{r['level']} · {gshort(r['price'])}", callback_data=f"astl:{r['listing_id']}")
-    for key, label in (("all", "Все"), ("extractor", "⛏"), ("factory", "🏭"), ("income", "💼")):
+    for key, label in (("all", "Все"), ("extractor", "⛏"), ("factory", "🏭"), ("income", "💼"), ("estate", "🏠")):
         kb.button(text=("•" if key == cat else "") + label, callback_data=f"astmk:{key}:0")
     if page > 0:
         kb.button(text="◀️", callback_data=f"astmk:{cat}:{page - 1}")
     if (page + 1) * PAGE_SIZE < total:
         kb.button(text="▶️", callback_data=f"astmk:{cat}:{page + 1}")
     kb.button(text="⬅️ Активы", callback_data="ast")
-    kb.adjust(*([1] * len(rows)), 4, 2, 1)
+    kb.adjust(*([1] * len(rows)), 5, 2, 1)
     await reply(c, f"🏪 <b>Рынок активов</b> · {total} объявлений", kb.as_markup(), image="assets")
 
 

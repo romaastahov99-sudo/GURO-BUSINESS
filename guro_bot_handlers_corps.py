@@ -18,7 +18,7 @@ IMG = "corp"
 KINDS = {"treasury": "💰 Казна", "members": "👥 Участники", "level": "⭐ Уровень", "contrib": "🤝 Вклады", "business": "🏪 Предприятия"}
 LOG_NAMES = {"create": "основана", "deposit": "вклад", "invite": "приглашение", "join": "вступление", "leave": "выход", "kick": "исключение", "role": "должность",
              "presidency": "президентство", "upgrade": "улучшение", "business_buy": "покупка предприятия", "business_sell": "продажа предприятия",
-             "business_income": "доход предприятий", "quest": "задание", "championship": "чемпионат", "payout": "выплата", "disband": "роспуск"}
+             "business_income": "доход предприятий", "quest": "задание", "championship": "чемпионат", "payout": "выплата", "disband": "роспуск", "event": "соревнование"}
 
 
 def _kb(rows, back=("⬅️ Корпорация", "corp")):

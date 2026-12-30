@@ -61,6 +61,8 @@ def _event_text(ev, table, me, rewards) -> str:
     state = {"active": f"🟢 идёт, осталось {fmt_wait(ev['ends_at'] - now)}" if ev["ends_at"] and ev["ends_at"] > now else "⏳ завершается",
              "finished": "🏁 завершено", "draft": "📝 подготовка", "cancelled": "❌ отменено"}[ev["status"]]
     lines = [f"🎉 <b>{esc(ev['title'])}</b>", state, f"Что считается: {esc(EVENT_METRICS[ev['metric']])} (только действия после вступления)"]
+    if ev["scope"] == "corp":
+        lines.append("👥 Соревнование корпораций: в зачёте корпорации, от которых участвуют минимум 2 человека. Приз — в казну.")
     if ev["description"]:
         lines.append(esc(ev["description"]))
     lines.append(SEP)
@@ -237,14 +239,15 @@ async def _run(m, db, fn, *a):
         return None
 
 
-@router.message(Command("eventnew"))
+@router.message(Command("eventnew", "corpeventnew"))
 async def cmd_eventnew(m: Message, db):
+    corp = (m.text or "").startswith("/corpeventnew")
     parts = [x.strip() for x in (m.text or "").partition(" ")[2].split("|")]
     hours = _int(parts[2]) if len(parts) >= 3 else None
     if len(parts) < 3 or hours is None:
         await m.answer("Формат: /eventnew Название|метрика|часы|описание\nМетрики: " + ", ".join(EVENT_METRICS))
         return
-    eid = await _run(m, db, service.event_create, m.from_user.id, parts[0], parts[1], hours, parts[3] if len(parts) > 3 else "")
+    eid = await _run(m, db, service.event_create, m.from_user.id, parts[0], parts[1], hours, parts[3] if len(parts) > 3 else "", corp)
     if eid:
         await m.answer(f"Событие #{eid} создано (черновик). Добавь награды: /eventreward {eid} 1-1 money 1000000\nЗапуск: /eventstart {eid}")
 

@@ -41,10 +41,10 @@ async def energy_home(event, db):
             f"Оптом торгуй с другими игроками на энергорынке (комиссия {MARKET_FEE_PCT}%).")
     kb = InlineKeyboardBuilder()
     for label, data in (("🛒 Энергоактивы", "astsh:energy:0"), ("🏪 Энергорынок", "mk:all:price:0"), ("🧰 Мои активы", "astm:0"),
-                        ("📊 Доли рынка", "engsh"), ("🔨 Мега-аукцион", "aucl:asset:end:0"), ("📦 Продать товары", "sellgoods"), ("ℹ️ Как это работает", "enghelp")):
+                        ("🔌 Энергосети", "grid"), ("📊 Доли рынка", "engsh"), ("🔨 Мега-аукцион", "aucl:asset:end:0"), ("📦 Продать товары", "sellgoods"), ("ℹ️ Как это работает", "enghelp")):
         kb.button(text=label, callback_data=data)
     kb.button(text="⬅️ Меню", callback_data="home")
-    kb.adjust(2, 2, 2, 1, 1)
+    kb.adjust(2, 2, 2, 2, 1)
     await reply(event, text, kb.as_markup(), image="energy")
 
 

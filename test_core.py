@@ -1,5 +1,6 @@
 """Тесты ядра (stdlib unittest, без aiogram). Запуск: python -m unittest discover -s tests -v"""
 import gzip
+import json
 import os
 import time
 import random
@@ -25,6 +26,10 @@ import guro_game_corps as corps
 import guro_game_achievements as achievements
 import guro_game_seasons as seasons
 import guro_game_cases as cases
+import guro_game_museum as museum
+import guro_game_grid as grid
+from guro_game_data import ESTATE_CITY, GRIDS
+from guro_game_data import BRANCH_BONUS, BUSINESSES
 import guro_game_credits as credits
 import guro_game_vip as vip
 from guro_game_data import CASES, CASE_TOTAL, CERTIFICATES, VIP_LEVELS
@@ -1680,7 +1685,7 @@ class TestAssets(Base):
         for tid, name, cat, rarity, price, upkeep, item, milli, income, cap, limit, desc in ASSET_TYPES:
             if cat == "extractor":
                 profit = milli * vals[item] // 1000 - upkeep
-            elif cat == "income":
+            elif cat in ("income", "estate"):
                 profit = income - upkeep
             else:
                 continue
@@ -1929,7 +1934,7 @@ class TestAssets(Base):
         self.assertEqual(len(reg["port"]), 1)
         self.assertNotIn("coal_mine", reg)
         rows, total = self.db.read_sync(assets.shop_page, "all", 0, 20)
-        self.assertEqual(total, len(ASSET_TYPES) - 1)                              # без энергохолдинга
+        self.assertEqual(total, sum(1 for r in ASSET_TYPES if r[4] > 0))           # без непродаваемых (холдинг, остров GURO)
 
 
 class TestEnergy(Base):
@@ -3168,6 +3173,271 @@ class TestProgressAndSeasons(Base):
         self.db.tx_sync(adm.season_start, 99, "Зима", 5)
         self.assertEqual(self.db.tx_sync(adm.season_finish, 99), 0)
         self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT action FROM admin_log ORDER BY id DESC LIMIT 1").fetchone()[0]), "season_end")
+
+
+class TestEstateAndGrid(Base):
+    T0 = 50_000_000
+
+    def setUp(self):
+        super().setUp()
+        for i in (1, 2, 3):
+            self.user(i, f"П{i}")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=5000000000, level=10"))
+
+    def bal(self, u):
+        return self.row(u)["balance"]
+
+    def mint(self, tid, owner=1):
+        return self.db.tx_sync(lambda c: assets.mint(c, tid, owner, "тест", 0, self.T0))
+
+    def energy(self, u, n):
+        self.db.tx_sync(inventory.add_item, u, "electricity", n)
+
+    def test_catalog(self):
+        types = {r["id"]: r for r in self.db.read_sync(lambda c: c.execute("SELECT * FROM asset_types").fetchall())}
+        for tid, city in ESTATE_CITY.items():
+            self.assertEqual(types[tid]["category"], "estate", tid)
+        for city, (gid, tariff) in GRIDS.items():
+            self.assertEqual((types[gid]["category"], types[gid]["limit_total"]), ("grid", 1))
+            self.assertGreater(tariff, 15)                                          # выше цены NPC
+        self.assertEqual((types["island_lagoon"]["limit_total"], types["island_guro"]["purchasable"]), (5, 0))
+
+    def test_rent_upgrade_and_limits(self):
+        aid = self.mint("flat_msk")
+        before = self.bal(1)
+        p = self.db.tx_sync(assets.collect, 1, aid, self.T0 + 10 * 3600)
+        self.assertEqual((p["money"], p["upkeep"]), (30_000, 5_000))
+        self.assertEqual(self.bal(1), before + 25_000)
+        self.assertEqual(self.db.tx_sync(assets.collect, 1, aid, self.T0 + 100 * 3600)["money"], 72_000)   # не больше 24 ч
+        self.db.tx_sync(assets.upgrade, 1, aid, self.T0 + 100 * 3600)
+        self.assertEqual(self.db.tx_sync(assets.collect, 1, aid, self.T0 + 101 * 3600)["money"], 3_750)
+        for _ in range(5):
+            self.mint("island_lagoon")
+        with self.assertRaises(GameError):
+            self.mint("island_lagoon")
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_free_move_with_own_property(self):
+        before = self.bal(1)
+        self.db.tx_sync(cities.move, 1, "Казань")
+        self.assertEqual(self.bal(1), before - 2500)
+        self.db.tx_sync(cities.move, 1, "Москва")
+        self.mint("flat_kzn")
+        before = self.bal(1)
+        self.db.tx_sync(cities.move, 1, "Казань")
+        self.assertEqual((self.bal(1), self.row(1)["city"]), (before, "Казань"))
+        self.db.tx_sync(cities.move, 2, "Казань")                                    # у другого платно
+
+    def test_grid_sale_fee_capacity_and_rules(self):
+        self.energy(2, 500_000)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(grid.sell, 2, 100, self.T0)                             # сети нет
+        gid = self.mint("grid_msk", 1)
+        with self.assertRaises(GameError):
+            self.mint("grid_msk", 2)                                                # одна на город
+        b1, b2 = self.bal(1), self.bal(2)
+        r = self.db.tx_sync(grid.sell, 2, 1000, self.T0)
+        self.assertEqual((r["revenue"], r["fee"], r["net"]), (22_000, 2_200, 19_800))
+        self.assertEqual((self.bal(1) - b1, self.bal(2) - b2), (2_200, 19_800))
+        for bad in (0, -5, 500_000, 199_001):
+            with self.assertRaises(GameError, msg=str(bad)):
+                self.db.tx_sync(grid.sell, 2, bad, self.T0)
+        self.db.tx_sync(grid.sell, 2, 199_000, self.T0 + 10)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(grid.sell, 2, 1, self.T0 + 20)                          # мощность исчерпана
+        self.db.tx_sync(grid.sell, 2, 1, self.T0 + 90000)                           # следующие сутки
+        self.energy(1, 100)
+        self.assertEqual(self.db.tx_sync(grid.sell, 1, 100, self.T0 + 90000)["fee"], 0)   # своя сеть без комиссии
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET city='Казань' WHERE user_id=2"))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(grid.sell, 2, 1, self.T0 + 90000)                       # в Казани сети нет
+        for sql in ("DELETE FROM grid_sales", "UPDATE grid_sales SET fee=0"):
+            with self.assertRaises(sqlite3.DatabaseError):
+                self.db.tx_sync(lambda c, q=sql: c.execute(q))
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_fee_control_ownership_change_and_listing(self):
+        gid = self.mint("grid_msk", 1)
+        for args in ((2, gid, 5), (1, gid, 21), (1, gid, -1), (1, 999, 5)):
+            with self.assertRaises(GameError):
+                self.db.tx_sync(grid.set_fee, *args)
+        self.db.tx_sync(grid.set_fee, 1, gid, 20)
+        self.energy(3, 2000)
+        self.assertEqual(self.db.tx_sync(grid.sell, 3, 1000, self.T0)["fee"], 4_400)
+        lid = self.db.tx_sync(assets.list_asset, 1, gid, 1_000_000, self.T0)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(grid.sell, 3, 1, self.T0)                               # выставлена на продажу
+        self.db.tx_sync(assets.buy_listing, 2, lid)
+        self.assertEqual(self.db.tx_sync(grid.sell, 3, 1000, self.T0)["fee"], 2_200)    # у нового владельца — комиссия по умолчанию
+        self.assertEqual(self.db.read_sync(lambda c: grid.info(c, 3, self.T0))["grid"]["owner_id"], 2)
+
+    def test_race_capacity_never_exceeded(self):
+        self.mint("grid_msk", 1)
+        self.energy(2, 400_000)
+        ok, barrier = [], threading.Barrier(8)
+
+        def w():
+            barrier.wait()
+            try:
+                self.db.tx_sync(grid.sell, 2, 60_000, self.T0)
+                ok.append(1)
+            except GameError:
+                pass
+        ts = [threading.Thread(target=w) for _ in range(8)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(len(ok), 3)                                                # 3 × 60 000 ≤ 200 000
+        self.assertEqual(self.db.read_sync(inventory.amount_of, 2, "electricity"), 220_000)
+
+
+class TestCorpEventsAndMuseum(Base):
+    def setUp(self):
+        super().setUp()
+        self.db.tx_sync(credits.seed_items)
+        for i in range(1, 7):
+            self.user(i, f"П{i}")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=100000000, level=10"))
+        old = int(time.time()) - 86400
+        self.corps = []
+        for president, member, name in ((1, 2, "Альфа Групп"), (3, 4, "Бета Групп"), (5, None, "Одиночка Групп")):
+            cid = self.db.tx_sync(corps.create, president, name, "", "🏛", old)
+            if member:
+                iid = self.db.tx_sync(corps.invite, president, member, old)
+                self.db.tx_sync(corps.respond_invite, member, iid, True, old)
+            self.corps.append(cid)
+
+    def make(self):
+        eid = self.db.tx_sync(adm.event_create, 99, "Битва", "mined_total", 24, "", True)
+        self.db.tx_sync(adm.event_reward, 99, eid, 1, 1, "money", None, 500_000)
+        self.db.tx_sync(adm.event_reward, 99, eid, 2, 2, "money", None, 100_000)
+        self.db.tx_sync(adm.event_start, 99, eid)
+        return eid
+
+    def bump(self, uid, n):
+        self.db.tx_sync(counters.bump, uid, "mined_total", n)
+
+    def treasury(self, cid):
+        return self.db.read_sync(corps.get, cid)["treasury"]
+
+    def test_rewards_money_only_and_membership_required(self):
+        eid = self.make()
+        with self.assertRaises(GameError):
+            self.db.tx_sync(adm.event_reward, 99, eid, 3, 3, "item", "res_gold", 1)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(events.join, 6, eid)                                    # без корпорации
+
+    def test_corp_standings_and_single_payout(self):
+        eid = self.make()
+        a, b, solo = self.corps
+        for uid in (1, 2, 3, 4, 5):
+            self.db.tx_sync(events.join, uid, eid)
+        for uid, n in ((1, 10), (2, 20), (3, 50), (4, 5), (5, 1000)):
+            self.bump(uid, n)
+        table = self.db.read_sync(events.standings, eid)
+        self.assertEqual([(r["first_name"], r["score"]) for r in table], [("Бета Групп", 55), ("Альфа Групп", 30)])   # одиночка не в зачёте
+        self.assertEqual(self.db.read_sync(events.place_of, eid, 2)[:2], (2, 30))
+        notes = []
+        self.db.tx_sync(adm.event_end, 99, eid, False, notes)
+        self.assertEqual((self.treasury(b), self.treasury(a), self.treasury(solo)), (500_000, 100_000, 0))
+        self.assertEqual(len(notes), 4)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(events.finish, eid)
+        self.db.tx_sync(corps.leave, 4)                                             # после финиша итоги не меняются
+        self.assertEqual(self.db.read_sync(events.standings, eid)[0]["score"], 55)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_leaving_corp_removes_contribution(self):
+        eid = self.make()
+        for uid in (1, 2, 3, 4):
+            self.db.tx_sync(events.join, uid, eid)
+        self.bump(4, 1000)
+        self.db.tx_sync(corps.leave, 4)
+        self.assertEqual([r["first_name"] for r in self.db.read_sync(events.standings, eid)], ["Альфа Групп"])
+
+    def test_museum_sets_once(self):
+        for model in museum.SETS["starter_cars"][2][:-1]:
+            self.db.tx_sync(cars.buy_new, 1, model)
+        with self.assertRaises(GameError):
+            self.db.tx_sync(museum.claim_set, 1, "starter_cars")                    # не хватает одной
+        self.db.tx_sync(cars.buy_new, 1, "vw_polo")
+        before = self.row(1)["balance"]
+        self.db.tx_sync(museum.claim_set, 1, "starter_cars")
+        self.assertEqual((self.row(1)["balance"], self.db.read_sync(credits.balance, 1)), (before + 15_000, 5))
+        with self.assertRaises(GameError):
+            self.db.tx_sync(museum.claim_set, 1, "starter_cars")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(museum.claim_set, 1, "нет")
+        self.assertEqual(self.db.read_sync(achievements.earned, 1), {})             # коллекции не искажают счётчик достижений
+        self.assertEqual(self.db.read_sync(museum.showcase, 1)["sets"], 1)
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_sets_reference_existing_things_and_are_modest(self):
+        price = {r["id"]: r["price"] for r in self.db.read_sync(lambda c: c.execute("SELECT id,price FROM car_models").fetchall())}
+        price.update({r["id"]: r["price"] for r in self.db.read_sync(lambda c: c.execute("SELECT id,price FROM asset_types").fetchall())})
+        items = {r["id"] for r in self.db.read_sync(lambda c: c.execute("SELECT id FROM items").fetchall())}
+        for sid, (name, kind, ids, money, cr) in museum.SETS.items():
+            for x in ids:
+                self.assertIn(x, items if kind == "item" else price, sid)
+            if kind != "item":
+                self.assertLess(money, sum(price[x] for x in ids) * 0.05, sid)
+
+
+class TestBranches(Base):
+    def setUp(self):
+        super().setUp()
+        self.user(1, "A")
+        self.user(2, "B")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=10000000, level=10"))
+
+    def city(self, name, uid=1):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET city=? WHERE user_id=?", (name, uid)))
+
+    def rows(self):
+        return self.db.read_sync(businesses.owned, 1)
+
+    def test_bonus_is_moderate_and_covers_all_cities(self):
+        self.assertEqual(set(BRANCH_BONUS), set(CITIES))
+        self.assertEqual((min(BRANCH_BONUS.values()), max(BRANCH_BONUS.values()), BRANCH_BONUS["Москва"]), (0, 15, 0))
+
+    def test_new_branch_gets_city_and_bonus_is_paid(self):
+        self.city("Новосибирск")
+        self.db.tx_sync(businesses.buy, 1, "Ларёк")
+        row = self.rows()[0]
+        self.assertEqual(row["city"], "Новосибирск")
+        t = row["last_claim"] + 2 * 3600
+        expect = BUSINESSES["Ларёк"]["income"] * 115 // 100 * 2
+        s = self.db.read_sync(businesses.summary, 1, t)
+        self.assertEqual((s[0]["pending"], s[0]["per_hour"]), (expect, expect // 2))
+        self.city("Москва")                                                     # переезд владельца филиал не меняет
+        self.assertEqual(self.db.tx_sync(businesses.collect, 1, t), expect)
+
+    def test_legacy_business_keeps_old_income(self):
+        self.city("Новосибирск")
+        self.db.tx_sync(lambda c: c.execute("INSERT INTO businesses(user_id,name,level,last_claim) VALUES(1,'Ларёк',1,1000)"))
+        self.assertEqual(self.db.tx_sync(businesses.collect, 1, 1000 + 3600), BUSINESSES["Ларёк"]["income"])
+
+    def test_move_rules(self):
+        self.db.tx_sync(businesses.buy, 1, "Ларёк")
+        bid, t0 = self.rows()[0]["id"], self.rows()[0]["last_claim"]
+        with self.assertRaises(GameError):
+            self.db.tx_sync(businesses.move_branch, 1, bid, t0)                  # уже здесь
+        self.city("Сочи")
+        with self.assertRaises(GameError):
+            self.db.tx_sync(businesses.move_branch, 1, bid, t0 + 3600)           # сначала собрать
+        with self.assertRaises(GameError):
+            self.db.tx_sync(businesses.move_branch, 2, bid, t0)                  # чужое
+        before = self.row(1)["balance"]
+        cost = self.db.tx_sync(businesses.move_branch, 1, bid, t0 + 60)
+        self.assertEqual((cost, self.row(1)["balance"], self.rows()[0]["city"]), (BUSINESSES["Ларёк"]["price"] // 10, before - cost, "Сочи"))
+        self.assertEqual(self.db.read_sync(businesses.movable, 1), [])
+        self.assertEqual(self.db.read_sync(antifraud.integrity_check), [])
+
+    def test_admin_snapshot_keeps_branch_city(self):
+        self.city("Казань")
+        self.db.tx_sync(businesses.buy, 1, "Ларёк")
+        sid = self.db.tx_sync(adm.snapshot, 99, 1, "тест")
+        self.db.tx_sync(lambda c: c.execute("UPDATE businesses SET city=NULL"))
+        self.db.tx_sync(adm._restore, 99, "owner", 1, sid, "тест")
+        self.assertEqual(self.rows()[0]["city"], "Казань")
 
 
 class TestFmt(unittest.TestCase):

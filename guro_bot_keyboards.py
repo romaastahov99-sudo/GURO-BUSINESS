@@ -13,13 +13,13 @@ def main_kb(staff: bool = False):
         ("🏦 Банк", "bank"), ("🎒 Инвентарь", "inventory"),
         ("📦 Продать руду", "sell"), ("🎁 Ежедневный бонус", "daily"),
         ("🏆 Топ игроков", "top"), ("🔨 Аукцион", "auc"),
-        ("🚗 Автомобили", "car"), ("🏭 Активы", "ast"), ("⚡ Энергетика", "eng"), ("🛡 Репутация", "rep"), ("👥 Корпорация", "corp"), ("💎 Кредиты и VIP", "cred"), ("🎁 Кейсы", "cases"), ("🏅 Достижения", "ach"), ("📋 Задания", "tasks"), ("🍂 Сезон", "season"), ("🎉 События", "ev"),
+        ("🚗 Автомобили", "car"), ("🏭 Активы", "ast"), ("🏠 Недвижимость", "est"), ("⚡ Энергетика", "eng"), ("🛡 Репутация", "rep"), ("👥 Корпорация", "corp"), ("💎 Кредиты и VIP", "cred"), ("🎁 Кейсы", "cases"), ("🏅 Достижения", "ach"), ("🏺 Музей", "museum"), ("📋 Задания", "tasks"), ("🍂 Сезон", "season"), ("🎉 События", "ev"),
         ("📰 Новости", "news"), ("🏛 Зал славы", "hall"), ("📊 Статистика мира", "world"), ("❓ Помощь", "help"),
     ]:
         kb.button(text=label, callback_data=data)
     if staff:
         kb.button(text="🛠 Администрация", callback_data="adm")
-    kb.adjust(*([2] * 14), 1, 1)
+    kb.adjust(*([2] * 15), 1, 1)
     return kb.as_markup()
 
 
@@ -45,6 +45,7 @@ def business_kb():
     for name in BUSINESSES:
         kb.button(text=f"🛒 {name} · {gshort(BUSINESSES[name]['price'])}", callback_data=f"buy:{name}")
     kb.button(text="💵 Собрать доход", callback_data="collect")
+    kb.button(text="📍 Филиалы", callback_data="branches")
     kb.button(text="⬅️ Меню", callback_data="home")
     kb.adjust(1)
     return kb.as_markup()

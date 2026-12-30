@@ -17,7 +17,7 @@ HELP = (
     "💰 /bank · /daily · /pay · /send · /transfers\n"
     "🔨 /auction · /aucnew · /bid · /lot · /market · /deals\n"
     "🚗 /cars · /travel · /city · /contracts · /energy\n"
-    "💎 /credits · /vipshop · /cases · /corp\n"
+    "💎 /credits · /vipshop · /cases · /corp\n🏠 /estate · /grid · /museum\n"
     "📰 /events · /news · /hall · /top · /world · /path\n\n"
     "⛏ Шахта: раз в {cooldown} секунд.\n"
     "🏪 Бизнес: доход копится каждый час, максимум 24 часа.\n"

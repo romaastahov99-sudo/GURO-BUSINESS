@@ -64,6 +64,38 @@ def checklist(d, c):
         d.rectangle((728, y + 14, 860, y + 28), fill=(150, 160, 180))
 
 
+def house(d, c):
+    d.polygon([(610, 250), (760, 120), (910, 250)], fill=c)
+    d.rectangle((640, 250, 880, 420), fill=tuple(v * 2 // 3 for v in c))
+    d.rectangle((735, 320, 785, 420), fill=(60, 40, 20))
+    for x in (668, 812):
+        d.rectangle((x, 282, x + 40, 322), fill=(255, 225, 150))
+
+
+def tower_block(d, c):
+    for x, top, w in ((620, 190, 80), (715, 100, 100), (830, 230, 80)):
+        d.rectangle((x, top, x + w, 420), fill=c if x == 715 else tuple(v * 2 // 3 for v in c))
+        for yy in range(top + 18, 400, 36):
+            for xx in range(x + 14, x + w - 20, 30):
+                d.rectangle((xx, yy, xx + 16, yy + 18), fill=(255, 225, 150))
+
+
+def island(d, c):
+    d.ellipse((590, 340, 930, 450), fill=(30, 90, 160))
+    d.chord((630, 310, 890, 450), 180, 360, fill=(230, 200, 130))
+    d.line([(760, 345), (775, 180)], fill=(120, 80, 40), width=16)
+    for dx, dy in ((-110, 20), (-70, -60), (20, -85), (95, -35), (105, 45)):
+        d.line([(775, 180), (775 + dx, 180 + dy)], fill=(60, 180, 90), width=22)
+    d.ellipse((845, 90, 915, 160), fill=c)
+
+
+def bolt(d, c):
+    d.line([(620, 420), (680, 130), (740, 420)], fill=(200, 210, 230), width=10)
+    for y in (200, 290):
+        d.line([(645, y), (715, y)], fill=(200, 210, 230), width=8)
+    d.polygon([(850, 90), (760, 270), (825, 270), (790, 420), (920, 220), (850, 220), (895, 90)], fill=c)
+
+
 def make(key, title, sub, color, icon):
     img = base(color)
     d = ImageDraw.Draw(img)
@@ -88,4 +120,17 @@ if __name__ == "__main__":
     make("credits", "КРЕДИТЫ", "Сертификаты и привилегии", (96, 200, 255), gem)
     make("ach", "ДОСТИЖЕНИЯ", "Награды за реальные дела", (245, 183, 59), cup)
     make("tasks", "ЗАДАНИЯ", "Каждый день и каждую неделю", (52, 211, 153), checklist)
+    from guro_game_data import ASSET_TYPES
+    colors = {"common": (148, 163, 184), "uncommon": (74, 222, 128), "rare": (96, 165, 250), "epic": (192, 132, 252), "legendary": (251, 191, 36),
+              "mythic": (244, 114, 182), "secret": (248, 113, 113)}
+    for row in ASSET_TYPES:
+        tid, name, cat, rarity = row[0], row[1], row[2], row[3]
+        if cat == "estate":
+            icon = island if tid.startswith("island") else (house if tid.startswith(("flat", "villa")) else tower_block)
+            make(f"asset_{tid}", name.upper() if len(name) < 20 else name, "Недвижимость" + (f" · лимит {row[10]}" if row[10] else ""), colors[rarity], icon)
+        elif cat == "grid":
+            make(f"asset_{tid}", name.upper() if len(name) < 20 else name, "Единственная в городе", colors[rarity], bolt)
+    make("estate", "НЕДВИЖИМОСТЬ", "Аренда, офисы, острова", (96, 165, 250), tower_block)
+    make("grid", "ЭНЕРГОСЕТИ", "Тарифы выше, чем у NPC", (250, 204, 21), bolt)
+    make("museum", "МУЗЕЙ", "Трофеи и коллекции", (192, 132, 252), gem)
     make("season", "СЕЗОН", "Соревнование за кубки", (251, 146, 60), crown)

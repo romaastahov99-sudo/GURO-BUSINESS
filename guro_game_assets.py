@@ -142,7 +142,7 @@ def pending(conn, asset, t=None) -> dict:
     secs = min(elapsed, asset["capacity_hours"] * 3600)
     mult = level_mult(asset["level"])
     units = asset["output_milli"] * mult // 100 * secs // 3600 // 1000 if asset["category"] == "extractor" else 0
-    gross = asset["income_per_hour"] * mult // 100 * secs // 3600 if asset["category"] == "income" else 0
+    gross = asset["income_per_hour"] * mult // 100 * secs // 3600 if asset["category"] in ("income", "estate") else 0
     upkeep = upkeep_eff(asset["upkeep"], asset["level"]) * secs // 3600 if asset["category"] != "factory" else 0
     return {"secs": secs, "units": units, "money": gross, "upkeep": upkeep, "full": elapsed >= asset["capacity_hours"] * 3600}
 

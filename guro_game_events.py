@@ -5,6 +5,7 @@ import json
 import guro_game_credits as credits
 from guro_errors import GameError
 import guro_game_cars as cars
+import guro_game_corps as corps
 import guro_game_counters as counters
 import guro_game_hall as hall
 import guro_game_inventory as inventory
@@ -29,12 +30,21 @@ def create(conn, admin_id: int, title: str, metric: str, hours: int, description
                         (title.strip(), metric, description[:300], hours, admin_id, now())).lastrowid
 
 
+CORP_EVENT_MIN_MEMBERS = 2
+
+
+def make_corp(conn, event_id: int) -> None:
+    conn.execute("UPDATE events SET scope='corp' WHERE id=? AND status='draft'", (event_id,))
+
+
 def add_reward(conn, event_id: int, place_from: int, place_to: int, kind: str, ref, amount: int) -> int:
     ev = get(conn, event_id)
     if ev is None:
         raise GameError("Событие не найдено.")
     if ev["status"] not in ("draft", "active"):
         raise GameError("Награды можно менять только до завершения события.")
+    if ev["scope"] == "corp" and kind != "money":
+        raise GameError("В корпоративном соревновании приз только деньгами (в казну).")
     if kind not in ("money", "item", "car", "credits"):
         raise GameError("Тип награды: money, item, car, credits.")
     if place_from < 1 or place_to < place_from or place_to > 100 or amount <= 0:
@@ -77,11 +87,32 @@ def join(conn, uid: int, event_id: int, t=None) -> None:
         raise GameError("Событие не идёт.")
     if penalties.active_block(conn, uid, t) is not None:
         raise GameError("Участие недоступно.")
+    member = None
+    if ev["scope"] == "corp":
+        member = corps.membership(conn, uid)
+        if member is None:
+            raise GameError("Это корпоративное соревнование: сначала вступи в корпорацию (/corp).")
     base = counters.all_stats(conn, uid).get(ev["metric"], 0)
     cur = conn.execute("INSERT OR IGNORE INTO event_participants(event_id,user_id,joined_at,baseline) VALUES(?,?,?,?)", (event_id, uid, t, base))
     if cur.rowcount != 1:
         raise GameError("Ты уже участвуешь.")
+    if member is not None:
+        conn.execute("UPDATE event_participants SET corp_id=? WHERE event_id=? AND user_id=?", (member["corp_id"], event_id, uid))
     counters.bump(conn, uid, "events_joined")
+
+
+def _corp_rows(conn, ev, live: bool):
+    """Счёт корпораций: сумма результатов участников, которые всё ещё состоят в той корпорации, за которую вступили."""
+    if live:
+        sql = ("SELECT -p.corp_id AS user_id, MIN(p.joined_at) AS joined_at, c.name AS first_name, "
+               "SUM(MAX(0, COALESCE(s.value,0)-p.baseline)) AS score FROM event_participants p "
+               "JOIN corp_members m ON m.user_id=p.user_id AND m.corp_id=p.corp_id JOIN corporations c ON c.id=p.corp_id "
+               "LEFT JOIN player_stats s ON s.user_id=p.user_id AND s.key=? WHERE p.event_id=? GROUP BY p.corp_id HAVING COUNT(*)>=? "
+               "ORDER BY score DESC, joined_at, p.corp_id")
+        return conn.execute(sql, (ev["metric"], ev["id"], CORP_EVENT_MIN_MEMBERS)).fetchall()
+    sql = ("SELECT -p.corp_id AS user_id, MIN(p.joined_at) AS joined_at, c.name AS first_name, SUM(p.final_score) AS score FROM event_participants p "
+           "JOIN corporations c ON c.id=p.corp_id WHERE p.event_id=? AND p.final_score IS NOT NULL GROUP BY p.corp_id ORDER BY score DESC, joined_at, p.corp_id")
+    return conn.execute(sql, (ev["id"],)).fetchall()
 
 
 def standings(conn, event_id: int, limit: int = 10):
@@ -89,6 +120,8 @@ def standings(conn, event_id: int, limit: int = 10):
     ev = get(conn, event_id)
     if ev is None:
         raise GameError("Событие не найдено.")
+    if ev["scope"] == "corp":
+        return _corp_rows(conn, ev, ev["status"] != "finished")[:limit]
     rows = conn.execute(
         "SELECT p.user_id, p.joined_at, u.first_name, COALESCE(p.final_score, MAX(0, COALESCE(s.value,0)-p.baseline)) AS score "
         "FROM event_participants p JOIN users u ON u.user_id=p.user_id "
@@ -98,6 +131,11 @@ def standings(conn, event_id: int, limit: int = 10):
 
 
 def place_of(conn, event_id: int, uid: int):
+    p = conn.execute("SELECT corp_id FROM event_participants WHERE event_id=? AND user_id=?", (event_id, uid)).fetchone()
+    if p is None:
+        return None
+    if get(conn, event_id)["scope"] == "corp":
+        uid = -p["corp_id"]
     rows = standings(conn, event_id, 1000)
     for i, r in enumerate(rows, 1):
         if r["user_id"] == uid:
@@ -127,6 +165,8 @@ def finish(conn, event_id: int, t=None, notes=None, cancel=False):
     if cancel:
         news.publish(conn, "event", f"❌ Событие «{ev['title']}» отменено", "Награды не выдаются.", "events", f"event:{event_id}", f"event_cancel:{event_id}")
         return []
+    if ev["scope"] == "corp":
+        return _finish_corp(conn, ev, t, notes)
     table = standings(conn, event_id, 1000)
     for r in table:
         conn.execute("UPDATE event_participants SET final_score=? WHERE event_id=? AND user_id=?", (r["score"], event_id, r["user_id"]))
@@ -155,6 +195,38 @@ def finish(conn, event_id: int, t=None, notes=None, cancel=False):
             hall.add(conn, "event_winner", r["user_id"], f"Победитель события «{ev['title']}»", f"результат {r['score']} ({EVENT_METRICS[ev['metric']]})", r["score"], f"event_win:{event_id}")
     top = ", ".join(f"{w[0]}. {w[2] or 'Игрок'} ({w[3]})" for w in winners[:3]) or "победителей нет"
     news.publish(conn, "event", f"🏁 Завершилось событие «{ev['title']}»", f"Итоги: {top}. Участников: {len(table)}.", "events", f"event:{event_id}", f"event_end:{event_id}")
+    return winners
+
+
+def _finish_corp(conn, ev, t, notes):
+    event_id = ev["id"]
+    table = _corp_rows(conn, ev, True)
+    for p in conn.execute("SELECT p.user_id, p.baseline, COALESCE(s.value,0) AS now_value FROM event_participants p "
+                          "JOIN corp_members m ON m.user_id=p.user_id AND m.corp_id=p.corp_id "
+                          "LEFT JOIN player_stats s ON s.user_id=p.user_id AND s.key=? WHERE p.event_id=?", (ev["metric"], event_id)).fetchall():
+        if -(corps.membership(conn, p["user_id"])["corp_id"]) in {r["user_id"] for r in table}:
+            conn.execute("UPDATE event_participants SET final_score=? WHERE event_id=? AND user_id=?", (max(0, p["now_value"] - p["baseline"]), event_id, p["user_id"]))
+    winners, place = [], 0
+    for r in table:
+        if r["score"] <= 0:
+            continue
+        place += 1
+        cid = -r["user_id"]
+        got = 0
+        for rw in rewards_of(conn, event_id):
+            if not rw["place_from"] <= place <= rw["place_to"]:
+                continue
+            conn.execute("UPDATE corporations SET treasury=treasury+? WHERE id=?", (rw["amount"], cid))
+            corps._log(conn, cid, None, "event", rw["amount"], f"событие #{event_id}, место {place}", t)
+            conn.execute("INSERT INTO event_awards(event_id,reward_id,user_id,place,status,note,created_at) VALUES(?,?,?,?,'ok',?,?)",
+                         (event_id, rw["id"], -cid, place, "в казну корпорации", t))
+            got += rw["amount"]
+        if got:
+            winners.append((place, -cid, r["first_name"], r["score"], got))
+            for m in corps.members(conn, cid):
+                notes.append((m["user_id"], f"🏆 Соревнование «{ev['title']}»: ваша корпорация заняла {place} место. {got} G зачислено в казну."))
+    top = ", ".join(f"{w[0]}. {w[2]} ({w[3]})" for w in winners[:3]) or "победителей нет"
+    news.publish(conn, "event", f"🏁 Корпоративное соревнование «{ev['title']}» завершено", f"Итоги: {top}.", "events", f"event:{event_id}", f"event_end:{event_id}")
     return winners
 
 

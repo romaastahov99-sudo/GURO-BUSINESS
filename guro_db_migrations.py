@@ -853,6 +853,37 @@ CREATE TRIGGER IF NOT EXISTS trg_seasonres_ro_del BEFORE DELETE ON season_result
 CREATE TRIGGER IF NOT EXISTS trg_ach_ro_del BEFORE DELETE ON achievements_got BEGIN SELECT RAISE(ABORT,'append_only'); END;
 """
 
+V17_GRIDS = """
+CREATE TABLE IF NOT EXISTS grid_settings(
+    asset_id INTEGER PRIMARY KEY,
+    fee_pct INTEGER NOT NULL CHECK(fee_pct BETWEEN 0 AND 20),
+    owner_id INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS grid_sales(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id INTEGER NOT NULL,
+    city TEXT NOT NULL,
+    seller_id INTEGER NOT NULL,
+    owner_id INTEGER NOT NULL,
+    qty INTEGER NOT NULL CHECK(qty > 0),
+    revenue INTEGER NOT NULL,
+    fee INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gridsales_asset ON grid_sales(asset_id, created_at);
+CREATE TRIGGER IF NOT EXISTS trg_gridsales_ro_upd BEFORE UPDATE ON grid_sales BEGIN SELECT RAISE(ABORT,'append_only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_gridsales_ro_del BEFORE DELETE ON grid_sales BEGIN SELECT RAISE(ABORT,'append_only'); END;
+"""
+
+V18_CORP_EVENTS = """
+ALTER TABLE events ADD COLUMN scope TEXT NOT NULL DEFAULT 'player';
+ALTER TABLE event_participants ADD COLUMN corp_id INTEGER;
+"""
+
+V19_BRANCHES = """
+ALTER TABLE businesses ADD COLUMN city TEXT;
+"""
+
 MIGRATIONS = [
     (1, "baseline_v0_3", V1_BASELINE),
     (2, "ledger_indexes_guards", V2_LEDGER_GUARDS),
@@ -870,6 +901,9 @@ MIGRATIONS = [
     (14, "corporations", V14_CORPS),
     (15, "credits_vip_cases", V15_PREMIUM),
     (16, "achievements_seasons", V16_SEASONS),
+    (17, "energy_grids", V17_GRIDS),
+    (18, "corp_events", V18_CORP_EVENTS),
+    (19, "business_branches", V19_BRANCHES),
 ]
 LATEST = MIGRATIONS[-1][0]
 

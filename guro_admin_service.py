@@ -340,9 +340,11 @@ def car_info(conn, admin_id, car_id):
 
 
 # ---------- события и новости ----------
-def event_create(conn, admin_id, title, metric, hours, description=""):
+def event_create(conn, admin_id, title, metric, hours, description="", corp=False):
     role = perms.require(conn, admin_id, "event.edit")
     eid = events.create(conn, admin_id, title, metric, hours, description)
+    if corp:
+        events.make_corp(conn, eid)
     log(conn, admin_id, role, "event_create", None, f"event:{eid}", None, title)
     return eid
 
@@ -597,7 +599,7 @@ def _snapshot_data(conn, uid):
     return json.dumps({
         "user": {f: u[f] for f in fields},
         "inventory": [[r["item"], r["amount"]] for r in conn.execute("SELECT item,amount FROM inventory WHERE user_id=? AND amount>0", (uid,))],
-        "businesses": [[r["id"], r["name"], r["level"], r["last_claim"]] for r in conn.execute("SELECT * FROM businesses WHERE user_id=?", (uid,))],
+        "businesses": [[r["id"], r["name"], r["level"], r["last_claim"], r["city"]] for r in conn.execute("SELECT * FROM businesses WHERE user_id=?", (uid,))],
     }, ensure_ascii=False)
 
 
@@ -639,8 +641,8 @@ def _restore(conn, admin_id, role, uid, snap_id, reason):
         elif diff < 0:
             inventory.take_item(conn, uid, item, -diff, f"admin_restore:{admin_id}", f"admin:{admin_id}", op)
     conn.execute("DELETE FROM businesses WHERE user_id=?", (uid,))
-    for bid, name, level, last_claim in data["businesses"]:
-        conn.execute("INSERT INTO businesses(id,user_id,name,level,last_claim) VALUES(?,?,?,?,?)", (bid, uid, name, level, last_claim))
+    for bid, name, level, last_claim, *city in data["businesses"]:
+        conn.execute("INSERT INTO businesses(id,user_id,name,level,last_claim,city) VALUES(?,?,?,?,?,?)", (bid, uid, name, level, last_claim, city[0] if city else None))
     log(conn, admin_id, role, "restore", uid, f"snapshot:{snap_id}", None, None, reason, op)
 
 

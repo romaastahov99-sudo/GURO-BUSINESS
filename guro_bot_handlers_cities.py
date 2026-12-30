@@ -8,7 +8,7 @@ from guro_errors import GameError
 from guro_fmt import esc, money
 import guro_game_cities as cities
 import guro_game_economy as economy
-from guro_game_data import CITIES
+from guro_game_data import BRANCH_BONUS, CITIES
 
 router = Router()
 
@@ -17,7 +17,7 @@ async def _screen(db, uid):
     user = await db.read(economy.require_user, uid)
     lines = ["🏙 <b>Города</b>", f"Твой город: {esc(user['city'])}", ""]
     for name, spec in CITIES.items():
-        lines.append(f"• <b>{esc(name)}</b> — {money(spec['cost'])}. {esc(spec['desc'])}")
+        lines.append(f"• <b>{esc(name)}</b> — {money(spec['cost'])} · бизнес +{BRANCH_BONUS.get(name, 0)}%. {esc(spec['desc'])}")
     return "\n".join(lines), cities_kb(user["city"])
 
 

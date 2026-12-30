@@ -32,7 +32,7 @@ from aiogram import types as T  # noqa: E402
 Database = _m("db.connection").Database
 migrate = _m("db.migrations").migrate
 players = _m("game.players")
-HANDLER_NAMES = ["admin", "progress", "premium", "corps", "travel", "reputation", "energy", "assets", "events", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
+HANDLER_NAMES = ["admin", "museum", "estate", "progress", "premium", "corps", "travel", "reputation", "energy", "assets", "events", "cars", "auction", "transfers", "start", "profile", "mine", "business", "cities", "bank", "inventory", "daily", "stats"]
 ROUTERS = [_m("bot.handlers." + n).router for n in HANDLER_NAMES]
 BAD_NAME = "<b>Хакер</b> & Ко"
 
@@ -138,7 +138,7 @@ class TestHandlers(Base):
             markup = [o[2] for o in m.out if o[2]]
             for kb in markup:
                 for b in kb:
-                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:", "carbuyok:", "carsellok:", "carlbuyok:", "carlc:", "astbuyok:", "astuok:", "astsellok:", "astlbuyok:", "astlc:", "astj:", "astc:", "astjc:", "sellgoods", "mkbuyok:", "mkc:", "revs:", "pathc:", "trvok:", "ctrok:", "corpd:", "corpuok", "corpleaveok", "corpdisok", "corpbb:", "corpbc", "corpbs:", "corpiy:", "corpin:", "corpry:", "corprn:", "corpqc:", "certx:", "vipok:", "vipg:", "casebok:", "caseo:", "taskc:")):
+                    if b["callback_data"] not in seen and not b["callback_data"].startswith(("buyok:", "cityok:", "withdraw:", "deposit:", "depok:", "depcloseok:", "loanok:", "loanrepay", "withdrawall", "depositall", "admbk", "admm:", "aucbid:", "aucbuyok:", "aucwok:", "auccok:", "carbuyok:", "carsellok:", "carlbuyok:", "carlc:", "astbuyok:", "astuok:", "astsellok:", "astlbuyok:", "astlc:", "astj:", "astc:", "astjc:", "sellgoods", "mkbuyok:", "mkc:", "revs:", "pathc:", "trvok:", "ctrok:", "corpd:", "corpuok", "corpleaveok", "corpdisok", "corpbb:", "corpbc", "corpbs:", "corpiy:", "corpin:", "corpry:", "corprn:", "corpqc:", "certx:", "vipok:", "vipg:", "casebok:", "caseo:", "taskc:", "gsell:", "gfee:", "msetc:", "bmoveok:")):
                         queue.append(b["callback_data"])
         self.assertGreater(len(seen), 15)
 
@@ -1193,6 +1193,105 @@ class TestHandlers(Base):
         self.user = FakeUser(9)
         self.db.tx_sync(players.ensure_user, 9, "x", "Икс")
         self.assertIn("Недостаточно прав", texts(self.msg("seasonnew", "Взлом|7")))
+
+    # ---------- недвижимость и энергосети ----------
+    def test_estate_and_grid_through_telegram(self):
+        bob = self._second()
+        inv = _m("game.inventory")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=100000000"))
+        self.assertIn("Недвижимость GURO", texts(self.msg("estate")))
+        c, m = self.cb("astsh:estate:0")
+        self.assertIn("Квартира в Казани", " ".join(b["text"] for o in m.out for b in (o[2] or [])))
+        c, m = self.cb("astbuyok:flat_kzn")
+        self.assertIn("Недвижимость", texts(m))
+        self.assertIn("Доход", texts(m))
+        self.db.tx_sync(inv.add_item, 1, "electricity", 5000)
+        self.assertIn("ещё не куплена", texts(self.msg("grid")))
+        self.cb("astbuyok:grid_msk")
+        c, m = self.cb("grid")
+        self.assertIn("Комиссия: 10%", texts(m))
+        gid = self.db.read_sync(lambda c: c.execute("SELECT id FROM assets WHERE type_id='grid_msk'").fetchone()[0])
+        c, m = self.cb(f"asta:{gid}")
+        self.assertIn("Энергосеть", texts(m))
+        c, m = self.cb(f"gfee:{gid}:20")
+        self.assertIn("Комиссия: 20%", texts(m))
+        self.assertIn("Продано 1000", texts(self.msg("gridsell", "1000")))
+        self.user = bob
+        self.db.tx_sync(inv.add_item, 2, "electricity", 2000)
+        c, m = self.cb("gsell:2000")
+        self.assertIn("комиссия сети", texts(m))
+        c, m = self.cb(f"gfee:{gid}:0")
+        self.assertTrue(c.alerts[0][1])                                        # чужая сеть
+        self.assertIn("мощность", texts(self.msg("gridsell", "999999")))
+        self.assertIn("Формат", texts(self.msg("gridsell")))
+        self.assertIn("Энергосети GURO", texts(self.cb("gmap")[1]))
+        for data in ("est", "grid", "gmap", "astmk:estate:0", "astt:island_lagoon", "eng"):
+            c, m = self.cb(data)
+            for o in m.out:
+                if o[0] in ("photo", "editmedia"):
+                    self.assertLessEqual(len(o[1]), 1024, data)
+                elif o[0] != "delete":
+                    self.assertLessEqual(len(str(o[1])), 4096, data)
+        media = _m("bot.media")
+        for row in _m("game.data").ASSET_TYPES:
+            self.assertIsNotNone(media._find(f"asset_{row[0]}"), row[0])
+        for key in ("estate", "grid"):
+            self.assertIsNotNone(media._find(key), key)
+
+    # ---------- музей и корпоративные соревнования ----------
+    def test_museum_and_collection_claim(self):
+        self.db.tx_sync(_m("game.credits").seed_items)
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=10000000"))
+        self.assertIn("Пока пусто", texts(self.msg("museum")))
+        for model in ("lada_granta", "lada_vesta", "kia_rio", "hyundai_solaris", "vw_polo"):
+            self.cb(f"carbuyok:{model}")
+        c, m = self.cb("mset")
+        self.assertIn("5/5", texts(m))
+        c, m = self.cb("msetc:starter_cars")
+        self.assertIn("получено", texts(m))
+        c, m = self.cb("msetc:starter_cars")
+        self.assertTrue(c.alerts[0][1])
+        self.assertIn("Музей", texts(self.msg("museum", "1")))
+        self.assertIn("собрано коллекций: 1", texts(self.cb("museum")[1]))
+        self.assertIsNotNone(_m("bot.media")._find("museum"))
+
+    def test_corp_event_commands(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=100000000, level=10"))
+        self.assertIn("создано", texts(self.msg("corpeventnew", "Битва корпораций|mined_total|24|Кто добудет больше")))
+        self.assertIn("только деньгами", texts(self.msg("eventreward", "1 1 item res_gold 5")))
+        self.assertIn("Награда добавлена", texts(self.msg("eventreward", "1 1 money 500000")))
+        self.msg("eventstart", "1")
+        c, m = self.cb("evc:1")
+        self.assertIn("Соревнование корпораций", texts(m))
+        c, m = self.cb("evj:1")
+        self.assertIn("вступи в корпорацию", c.alerts[0][0])
+        self.msg("corpnew", "Альфа Групп")
+        self.cb("evj:1")
+        self.assertEqual(self.db.read_sync(lambda c: c.execute("SELECT corp_id FROM event_participants").fetchone()[0]), 1)
+
+    # ---------- филиалы ----------
+    def test_branches_through_telegram(self):
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET balance=1000000 WHERE user_id=1"))
+        c, m = self.cb("buy:Ларёк")
+        self.assertIn("Филиал: Москва (+0%", texts(m))
+        self.cb("buyok:Ларёк")
+        self.db.tx_sync(lambda c: c.execute("UPDATE users SET city='Новосибирск' WHERE user_id=1"))
+        self.assertIn("+15%", texts(self.msg("business")))
+        c, m = self.cb("branches")
+        self.assertIn("Выбери предприятие", texts(m))
+        c, m = self.cb("bmove:1")
+        self.assertIn("Перенести Ларёк", texts(m))
+        c, m = self.cb("bmoveok:1")
+        self.assertIn("Филиал перенесён", texts(m))
+        self.assertIn("Новосибирск ×1 (+15%)", texts(self.msg("business")))
+        c, m = self.cb("bmoveok:1")
+        self.assertTrue(c.alerts[0][1])
+        self.assertIn("бизнес +15%", texts(self.cb("cities")[1]))
+        for data in ("cities", "branches", "business"):
+            c, m = self.cb(data)
+            for o in m.out:
+                if o[0] in ("photo", "editmedia"):
+                    self.assertLessEqual(len(o[1]), 1024, data)
 
     def test_admin_only_for_admins(self):
         self.user = FakeUser(5)

@@ -38,7 +38,7 @@ def metrics(conn, uid: int) -> dict:
 
 
 def earned(conn, uid: int) -> dict:
-    return {r["ach_id"]: r["created_at"] for r in conn.execute("SELECT ach_id, created_at FROM achievements_got WHERE user_id=?", (uid,))}
+    return {r["ach_id"]: r["created_at"] for r in conn.execute("SELECT ach_id, created_at FROM achievements_got WHERE user_id=? AND ach_id NOT LIKE 'set:%'", (uid,))}
 
 
 def check(conn, uid: int, t=None) -> list:
